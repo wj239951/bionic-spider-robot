@@ -1,0 +1,16 @@
+# 感知：检测器选择（整机自主跑视觉时改这里）
+#
+# 降级链（srobot/perception/router.py）：
+#   1 远程 YOLO（笔记本协处理，UDP）—— 自主模式下不启用
+#   2 本地 ONNX（YOLOv8n）        —— 装了 onnxruntime + 模型才可用
+#   3 本地颜色阈值                —— 永远可用，零依赖
+#   4 停车
+
+detector:
+  # color = 颜色连通域（零依赖，默认）；onnx = YOLOv8n 本地推理
+  backend: color
+  # backend 为 onnx 时才用下面几项
+  model: models/yolov8n.onnx
+  input_size: 320            # 320 比 640 快约 4 倍，小机器人够用
+  conf: 0.35
+  classes: [bottle, box, cup]

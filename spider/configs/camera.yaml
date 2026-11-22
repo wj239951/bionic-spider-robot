@@ -1,0 +1,20 @@
+# 相机（主视角）：合成 / USB / CSI 三选一
+#
+# synthetic = 仿真画面（默认，没有硬件也能跑全部逻辑）
+# usb       = 任意 UVC 免驱 USB 相机，cv2.VideoCapture 直接开
+# csi       = 树莓派 CSI 排线相机，走 picamera2（不能用 cv2 打开）
+
+camera:
+  source: synthetic
+  index: 0            # usb: /dev/videoN；csi: camera_num（Pi 5 是 0 或 1）
+  width: 640
+  height: 480
+  af: true            # CSI 且是 Camera Module 3 时开连续自动对焦；定焦模块会忽略
+  # 内参：换镜头后要重标（先按 62° 视场给的粗值）
+  fx: 330.0
+  fy: 330.0
+  cx: 320.0
+  cy: 240.0
+  fov_h_deg: 62.0
+  mount_height: 0.085
+  pitch_deg: -6.0

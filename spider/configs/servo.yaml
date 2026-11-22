@@ -1,0 +1,20 @@
+# 由 tools/calibrate.py 自动生成，勿手改。
+# 每路记录：行程上下限、中位、是否反装。换舵机后重跑一次即可。
+servo:
+  channels:
+    - {name: L1_yaw, channel: 0, min_us: 660, max_us: 2340, center_us: 1500, inverted: false}
+    - {name: L1_pitch, channel: 1, min_us: 660, max_us: 2340, center_us: 1500, inverted: false}
+    - {name: L2_yaw, channel: 2, min_us: 620, max_us: 2380, center_us: 1500, inverted: false}
+    - {name: L2_pitch, channel: 3, min_us: 620, max_us: 2380, center_us: 1500, inverted: false}
+    - {name: L3_yaw, channel: 4, min_us: 620, max_us: 2380, center_us: 1500, inverted: false}
+    - {name: L3_pitch, channel: 5, min_us: 660, max_us: 2300, center_us: 1480, inverted: false}
+    - {name: L4_yaw, channel: 6, min_us: 620, max_us: 2380, center_us: 1500, inverted: false}
+    - {name: L4_pitch, channel: 7, min_us: 660, max_us: 2340, center_us: 1500, inverted: false}
+    - {name: R1_yaw, channel: 8, min_us: 660, max_us: 2340, center_us: 1500, inverted: false}
+    - {name: R1_pitch, channel: 9, min_us: 700, max_us: 2380, center_us: 1540, inverted: false}
+    - {name: R2_yaw, channel: 10, min_us: 620, max_us: 2340, center_us: 1480, inverted: false}
+    - {name: R2_pitch, channel: 11, min_us: 660, max_us: 2340, center_us: 1500, inverted: false}
+    - {name: R3_yaw, channel: 12, min_us: 660, max_us: 2340, center_us: 1500, inverted: false}
+    - {name: R3_pitch, channel: 13, min_us: 660, max_us: 2300, center_us: 1480, inverted: false}
+    - {name: R4_yaw, channel: 14, min_us: 620, max_us: 2340, center_us: 1480, inverted: false}
+    - {name: R4_pitch, channel: 15, min_us: 660, max_us: 2340, center_us: 1500, inverted: false}

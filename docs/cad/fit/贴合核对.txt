@@ -1,0 +1,48 @@
+仿生八足蜘蛛机器人 · 结构件 v3（硬件贴合版，12 种）
+==================================================================
+
+一、硬件尺寸表（模型孔位的依据）
+  mg90s          {'body': (22.8, 12.2, 22.5), 'total_h': 28.5, 'ear_pitch': 27.5, 'ear_hole': 2.0, 'weight_g': 13.4, 'torque_kgcm': 1.8, 'speed_s60': 0.1}
+      来源: https://textocad.com/gallery/mg90s-servo-bracket (Hole Spacing 27.5, ⌀2)；https://hobbyking.com/.../turnigytm-mg90s-ds-mg-servo... (22.8×12.2×28.5, 13.4 g)
+  u_bracket      {'pitch_min': 6.0, 'pitch_max': 14.0, 'pitch_nominal': 10.0}
+      来源: 各厂家不统一；v2 文档按 10 mm，必须实测
+  pi_zero_2w     {'board': (65.0, 30.0), 'hole_pitch': (58.0, 23.0), 'hole_d': 2.75, 'thickness': 1.6}
+      来源: https://www.raspberrypi.com/documentation/computers/raspberry-pi.html (65×30)；https://speakcad.com/blog/raspberry-pi-zero-2-w-case-3d-print (4×⌀2.75 on 58×23, 3.5 mm 边距)
+  pi4b           {'board': (85.0, 56.0), 'hole_pitch': (58.0, 49.0), 'hole_d': 2.75, 'port_height': 16.0, 'weight_g': 46, 'power': '5 V / 3 A（USB-C）'}
+      来源: https://www.berrybase.de/product-datasheet/... (85×56×16, 孔 ⌀2.75)；TME SC0194-9 (85×56, 5VDC)；树莓派官方 5V/3A 推荐
+  pca9685        {'board': (62.5, 25.4, 3.0), 'hole_pitch': (55.88, 19.05), 'hole_d': 3.0}
+      来源: https://www.newegg.ca/p/2S7-007G-00H12 (25.4×62.3, 定位孔 19.05×55.88)；Adafruit 同款 62.5×25.4
+  battery_2s_2000 {'size': (78.0, 38.0, 20.0), 'weight_g': 110, 'plug': 'XT30'}
+      来源: Pi 5 需 2S 2000mAh 级别（14.8 Wh），约 78×38×20、110 g
+  battery_2s_1300 {'size': (68.0, 34.0, 17.0), 'weight_g': 80, 'plug': 'XT30'}
+      来源: 2S 1300mAh 常见规格 68×34×17，约 80 g（Pi 4B 功耗 ~3–4 W，850mAh 只够 1 h）
+  battery_2s_850 {'size': (62.0, 30.0, 15.0), 'weight_g': 53, 'plug': 'XT30'}
+      来源: https://www.rotorama.com/product/gnb-850mah-2s-80c (62×30×15, 53 g, XT30)
+  cam            {'modules': {'pi25': {'model': '树莓派 Camera Module 3 / 通用 CSI 克隆板', 'board': (25.0, 24.0), 'hole': 2.2, 'patterns': ((21.0, 12.5),), 'source': 'https://www.raspberrypi.com/documentation/accessories/camera.html (25×24×11.5，安装孔与 Camera Module 2 相同)'}, 'usb38': {'model': '38×38 USB 模组（如微雪 OV2710/OS02K10）', 'board': (38.0, 38.0), 'hole': 2.8, 'patterns': ((34.0, 34.0), (28.0, 28.0)), 'source': '38×38 模组常见 34×34 / 28×28 两种孔距'}}}
+  buck_mp1584    {'board': (22.0, 17.0, 4.0)}
+      来源: https://www.alibaba.com/.../MP1584EN... 22×17×4 mm
+
+二、贴合校验（从几何体反查，不是从建模代码自证）
+  [通过] 顶板：Pi 4B 58×49                     4 孔
+  [通过] 转换板：PCA9685 55.88×19.05            4 孔
+  [通过] 转换板：对 Pi 4B/5 58×49                4 孔
+  [通过] 顶板容得下 Pi 4B 85×56                  85×56 vs 100×64
+  [通过] 转换板容得下 PCA9685 62.5×25.4           62×25 vs 85×56
+  [通过] 顶板容得下电池 78×38                      78×38 vs 100×64
+  [通过] 单目前脸容得下相机板                         25×24 vs 48×46
+  [通过] 双目眼睛容得下两个模块                        89×24 vs 110×46
+
+三、零件与用量的变化（相对 v2）
+  v2：6 种 34 件 / 88.2 g —— 只有 8 个支架位 + 8 个舵盘转接，
+      但每条腿要 2 个舵机（偏航 + 俯仰），第二只舵机没地方装。
+  v3：9 种 42 件 —— 补 hip_yoke ×8（俯仰舵机的落脚点），
+      新增 cam_mast ×1、standoff ×4；托盘换成真实孔位。
+
+四、必须实测的尺寸（模型已按可调设计兜住，但实测后应锁死）
+  1. U 型支架底座两孔中心距（模型已做 6–14 mm 通用长圆孔，实测后可锁死）
+  2. 舵盘 4 孔的实际中心距与孔径（模型已做径向长圆孔 + ⌀9 凸台找正）
+  3. MG90S 安装耳到本体底面的高度（决定 yoke 与托盘的堆叠高度）
+  4. 相机模块的实际长宽（模型按 32×32 + 0.35 间隙做槽）
+  5. 电池包的实测厚度（模型按 15 mm 留扎带位，厚了换长扎带即可）
+
+五、结论：12 种零件全部建模成功、网格闭合、贴合校验通过。

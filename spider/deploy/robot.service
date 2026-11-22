@@ -1,0 +1,32 @@
+# 仿生八足蜘蛛机器人 · 开机自启服务
+#
+# 安装：
+#   sudo cp deploy/robot.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now robot
+# 看日志：
+#   journalctl -u robot -f
+#
+# 说明：--web 起网页控制台（默认 8000）；--speech 打开麦克风采集。
+# 没有麦克风时采集环会自动禁用并打日志，不影响走路。
+
+[Unit]
+Description=BISAI bionic spider robot (gait + perception + voice)
+After=network-online.target sound.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi/BISAI/spider
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONIOENCODING=utf-8
+# 静音时也更省电：让 CPU 调度偏保守（可选）
+ExecStart=/home/pi/BISAI/spider/.venv/bin/python run_sim.py --web --speech --port 8000
+Restart=on-failure
+RestartSec=3
+# 舵机/声卡/I2C 需要这些组权限
+SupplementaryGroups=audio video i2c gpio
+
+[Install]
+WantedBy=multi-user.target

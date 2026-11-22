@@ -1,0 +1,34 @@
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+.venv-*/
+venv/
+
+# ---- 模型权重与个人数据（体积大 / 含生物特征，不入库）----
+models/*.onnx
+models/*.bin
+models/*.ort
+models/people.json
+models/faces.json
+models/piper/
+models/sherpa*/
+
+# ---- 上一轮会话考古材料（含旧机个人路径与对话记录）----
+review/
+
+# ---- 编辑器 / 系统 ----
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---- 运行产物 ----
+*.log
+*.tmp
+tts.wav
+spider/tests/_page_check.js

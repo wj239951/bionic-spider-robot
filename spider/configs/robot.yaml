@@ -1,0 +1,32 @@
+# 整机几何参数（单位：米 / 度）—— 极简版 v2：1/4 缩比，整机 280 g，9 g 舵机
+# 缩比依据：舵机扭矩与尺寸成正比、整机重量与尺寸立方成正比，所以缩到 1/4 后
+# 1.8 kg·cm 的 MG90S 反而有了 1.8 倍余量（大尺寸版用 20 kg·cm 也是 2.2 倍）。
+robot:
+  mass: 0.28             # 整机质量 kg（含 16 个 9 g 舵机、电池、主控）
+  stand_height: 0.055    # 站立时机身板到地面的高度
+  body:
+    half_length: 0.060   # 底盘 120 × 70
+    half_width: 0.035
+    plate_thickness: 0.003
+
+  leg:
+    femur: 0.045         # 股节（轴孔距，必须等于打印件的孔距）
+    tibia: 0.045         # 胫节
+    delta_nominal_deg: 55   # 名义膝角
+    delta_min_deg: 18       # 膝角最小（腿最长）
+    delta_max_deg: 95       # 膝角最大（腿最短）
+
+  hips:
+    - {id: L1, side: left,  x:  0.052, y:  0.027, phi_deg:  55}
+    - {id: L2, side: left,  x:  0.018, y:  0.030, phi_deg:  82}
+    - {id: L3, side: left,  x: -0.018, y:  0.030, phi_deg: 109}
+    - {id: L4, side: left,  x: -0.052, y:  0.027, phi_deg: 136}
+    - {id: R1, side: right, x:  0.052, y: -0.027, phi_deg: -55}
+    - {id: R2, side: right, x:  0.018, y: -0.030, phi_deg: -82}
+    - {id: R3, side: right, x: -0.018, y: -0.030, phi_deg: -109}
+    - {id: R4, side: right, x: -0.052, y: -0.027, phi_deg: -136}
+
+# 交替四足步态分组（A、B 相位相差半周期）
+groups:
+  A: [L1, L3, R2, R4]
+  B: [L2, L4, R1, R3]

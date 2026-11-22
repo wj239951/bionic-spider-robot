@@ -1,0 +1,28 @@
+# 人脸：检测（有没有人）+ 识别（是谁）
+#
+# 现实提醒：OV2710 是 145° 广角，1.5 m 外人脸只有几十像素，检测勉强、识别基本不可用。
+# 真要认真，换 M12 标准镜头（60–90°）或加第二颗相机。
+# 缺 opencv / 缺模型时全链路自动降级，不影响步态与找物。
+
+enabled: false
+backend: haar              # haar（零下载）| yunet（更稳，需 230 KB 模型）
+model: models/face_detection_yunet_2023mar.onnx
+min_size: 40               # Haar 最小人脸像素；广角下可以放到 30
+score_thres: 0.6
+interval: 1.0              # 每 1 s 检测一次（比找物慢没关系）
+camera_index: null         # 人脸用第二颗相机时填设备号（如 2）；null = 用主画面
+
+# 识别（可选）：先用 tools/face_enroll.py 登记，再打开
+gallery: models/faces.json
+recognizer_model: models/mobilefacenet.onnx
+threshold: 0.62
+
+# 人物记忆：给遇到过的人建档（特征向量，不存照片）
+memory:
+  path: models/people.json     # 档案文件；断电重启后仍认得人
+  max_people: 200              # 上限，超了先淘汰"最久没见且没名字"的
+  max_emb: 6                   # 每人最多存几条特征（多角度）
+  max_events: 12               # 每人最近 12 条互动
+
+greet: true                # 第一次看到人就打招呼（走 TTS）
+greet_cooldown: 20.0       # 同一个人 20 s 内不重复打招呼

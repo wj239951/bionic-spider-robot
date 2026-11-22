@@ -1,0 +1,29 @@
+# 仿生八足蜘蛛机器人 · 依赖
+#
+# 本机已经在 .venv 里装好核心依赖（Python 3.14.6）。重新装：
+#   python -m venv .venv
+#   .venv\Scripts\python.exe -m pip install -r requirements.txt
+#
+# 说明：核心仿真只需要「核心」两行；下面的可选依赖装了会自动启用对应后端，
+# 没装也不影响运行（检测退回颜色阈值、语音退回文字输入）。
+# 注：部分可选推理包在 Python 3.14 上可能暂无预编译轮子，核心两行不受影响。
+
+# ---------- 核心（必需） ----------
+numpy==2.5.5
+pillow==13.0.0
+
+# ---------- 可选：配置 / 推理 / 相机 / 语音 ----------
+PyYAML==6.0.3              # 装了就用标准 YAML，没装走内置极简解析
+onnxruntime==1.32.0        # YOLOv8n ONNX 推理
+opencv-python==5.1.0.95    # USB 摄像头（camera.source: usb）
+sherpa-onnx==2.0.1         # 离线中文流式识别
+pyserial==3.5              # 串口（备用通信）
+
+# ---------- 可选：手柄桥接（tools/gamepad.py） ----------
+# Python 3.14 上经典 pygame 无轮子，用 pygame-ce（提供同名 pygame 模块）：
+pygame-ce>=2.5.5           # 笔记本读手柄；树莓派 --js0 模式零依赖，不需要它
+
+# ---------- 仅树莓派真机 ----------
+# adafruit-blinka>=8.30
+# adafruit-circuitpython-pca9685>=3.4
+# 注：Blinka 在 Windows 上装了反而会干扰，只在树莓派上装。

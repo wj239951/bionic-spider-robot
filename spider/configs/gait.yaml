@@ -1,0 +1,27 @@
+# 步态与速度参数（极简版：腿长 45 mm、站高 55 mm、整机 280 g）
+gait:
+  cycle: 0.50          # 步态周期 s（小机器机械惯性小，可以走快一点）
+  duty: 0.60           # 支撑相占比：支撑足在 8 与 4 之间切换，不少于 4
+  lift_height: 0.016   # 抬腿高度 m
+  stride_max: 0.025    # 单步最大步幅 m（= 速度上限 × 占空比 × 周期）
+  max_vx: 0.085        # 前后最大速度 m/s
+  max_vy: 0.050        # 横移最大速度 m/s
+  max_wz: 0.90         # 最大角速度 rad/s
+
+  # 容错
+  fault_cycle_scale: 1.25
+  fault_stride_scale: 0.85
+  com_shift_gain: 0.55
+  com_shift_max: 0.026    # 重心补偿上限（按体长缩放）
+  wave_gait_threshold: 2
+  wave_duty: 0.85
+
+  # 稳定性
+  min_margin: 0.006       # 支撑裕度下限 m，低于则降速
+  degrade_margin: 0.010   # 静态裕度低于此值降级为波状（按尺寸缩放）
+  probe_margin: 0.004     # 试跑两圈后的动态裕度下限
+  stop_margin: 0.0        # 低于该值停车
+
+safety:
+  estop_ms: 200
+  max_tilt_deg: 18

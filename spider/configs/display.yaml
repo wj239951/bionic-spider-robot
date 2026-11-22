@@ -1,0 +1,11 @@
+# 状态屏（0.96" SSD1306，128×64，I2C）
+#
+# 接线：VCC→3V3  GND→GND  SDA→GPIO2(pin3)  SCL→GPIO3(pin5)，地址 0x3C
+# 与 PCA9685（0x40）同一条 I2C 总线，不冲突。
+# 显示内容：任务状态 / 步态 / 感知档位 / 麦克风与 TTS 状态 / 最近 3 条事件流 / 底部告警条
+
+enabled: false            # 命令行 --display 可临时打开
+i2c_bus: 1
+interval: 0.25            # 每 0.25 s 看一次遥测；内容没变不刷屏
+controller: ssd1306       # 0.96寸=ssd1306（默认）| 1.3寸多半是 sh1106 | 1.54/2.42寸=ssd1309 也填 ssd1306
+preview: ""               # 填路径可把每帧同时存成 PNG（调试字体用）

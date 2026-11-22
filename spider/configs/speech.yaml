@@ -1,0 +1,57 @@
+# 语音：识别 + 采集 + 合成（整机自主，不依赖笔记本）
+#
+# 目标形态：USB 麦 → EnergyVad → sherpa-onnx 流式中文识别 → 意图解析 → 步态/任务。
+# 没有麦克风、没装 sherpa 时会自动退回"网页文字通道"（整机照常能跑，不会崩）。
+
+asr:
+  # text = 只用文字通道；sherpa-onnx = 真正听写
+  backend: text
+  # 模型目录（缺文件时 make_asr 会安静退回文字通道）。下载见《采购清单》第六节的模型步骤
+  model_dir: models/sherpa-onnx-streaming-zipformer-bilingual-zh-en
+  sample_rate: 16000
+
+mic:
+  # 想开语音就把 enabled 改成 true；也可以命令行 --speech 临时打开
+  enabled: false
+  device: default          # arecord -D 的设备名；插上 USB 麦后可用 `arecord -l` 查
+  sample_rate: 16000
+  chunk_ms: 100
+  vad: true                # false = 一直喂，交给 ASR 自己断句（吃 CPU）
+  vad_threshold: 0.012     # 噪声大就调高（0.02~0.04），太迟钝就调低
+  preroll_ms: 300
+  hangover_ms: 500         # 必须 >0，sherpa 靠尾部静音断句
+  # 需要特殊参数时可整条覆盖：
+  # command: [arecord, -q, -t, raw, -f, S16_LE, -r, "16000", -c, 1, -D, plughw:1,0]
+
+cloud:
+  # 云只是"加速档"：任一调用失败/超时/没 key，立刻退回本地链路，机器人不会变傻
+  enabled: false
+  api_key: ""                              # 填你的 key；也可以走环境变量（见 README）
+  # 整句语音识别（OpenAI 兼容 /v1/audio/transcriptions，Whisper 类）
+  asr_url: https://api.openai.com/v1/audio/transcriptions
+  asr_model: whisper-1
+  # 大模型意图解析（OpenAI 兼容 /v1/chat/completions；DeepSeek 填 https://api.deepseek.com/v1/chat/completions）
+  llm_url: https://api.deepseek.com/v1/chat/completions
+  llm_model: deepseek-chat
+  timeout: 8.0
+  language: zh
+
+tts:
+  # 后端：auto（按 piper→sherpa→edge→espeak 挑第一个能用的）| piper | sherpa | edge | espeak | null
+  # null = 不出声，只把话显示在网页上（字幕）。任何后端失败都会自动落到字幕，不影响动作。
+  backend: null
+  speak: true              # false = 只记字幕不播放（调试/无声卡）
+  max_queue: 2             # 最多排 2 句，多了丢最旧的（宁可少说，不能卡步态）
+  voice: zh-CN-XiaoxiaoNeural   # edge 用
+  edge_rate: "+0%"
+  edge_exe: edge-tts
+  piper_exe: piper
+  piper_model: models/piper/zh_CN-huayan-medium.onnx
+  espeak_exe: espeak-ng
+  espeak_voice: zh
+  rate: 150
+  sherpa_model: models/sherpa-onnx-vits-zh/vits-zh.model
+  sherpa_tokens: models/sherpa-onnx-vits-zh/tokens.txt
+  sherpa_lexicon: models/sherpa-onnx-vits-zh/lexicon.txt
+  # 播放命令（树莓派默认 aplay；edge 出的是 mp3，需换成 mpg123 或 ffplay）
+  # play_cmd: [aplay, -q]
