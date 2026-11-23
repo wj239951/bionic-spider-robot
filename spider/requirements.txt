@@ -17,7 +17,6 @@ PyYAML==6.0.3              # 装了就用标准 YAML，没装走内置极简解�
 onnxruntime==1.32.0        # YOLOv8n ONNX 推理
 opencv-python==5.1.0.95    # USB 摄像头（camera.source: usb）
 sherpa-onnx==2.0.1         # 离线中文流式识别
-pyserial==3.5              # 串口（备用通信）
 
 # ---------- 可选：手柄桥接（tools/gamepad.py） ----------
 # Python 3.14 上经典 pygame 无轮子，用 pygame-ce（提供同名 pygame 模块）：

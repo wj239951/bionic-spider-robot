@@ -183,6 +183,14 @@ class SimWorld:
                                                "save_thumb")}) if mcfg else None
         self._last_person = None
         self.task = TaskState(task_cfg or TaskConfig(), self.pipeline)
+        self._margin_stopped = False
+        # task.max_vx 与 gait.max_vx 都在限速：不一致时实际速度取更小值，启动时点名
+        try:
+            if abs(float(self.task.cfg.max_vx) - float(self.gcfg.max_vx)) > 1e-6:
+                _log.warning("task.max_vx=%.3f 与 gait.max_vx=%.3f 不一致，实际速度取更小值",
+                             float(self.task.cfg.max_vx), float(self.gcfg.max_vx))
+        except (AttributeError, TypeError, ValueError):
+            pass
         self.last_reply = ""
         # 急停保持时间来自 gait.yaml 的 safety.estop_ms（评审 M3：让该配置真正生效）
         if self.servo is not None and hasattr(self.servo, "estop_hold"):
@@ -201,20 +209,29 @@ class SimWorld:
                 self.health = "degraded"
         _log.warning("%s", msg)
 
-    def _set_estop(self, on: bool) -> None:
+    def _set_estop(self, on: bool, center: bool = True) -> None:
         """急停单一入口：task / eng / 舵机三者同步（评审 P1-1 的单一真源）。
 
         内部加锁：既可能从 Web 线程（apply）进入，也可能从 sim 线程（安全联锁）进入。
         RLock 可重入，apply() 已在锁内时不会死锁。
+
+        `center=False` 供 apply() 在退出临界区后统一回中：舵机 I2C 写入不进锁，
+        否则总线卡死时会把 Web 线程（包括急停请求本身）一起拖住。
         """
         with self.lock:
             self.task.set_estop(bool(on))
             self.eng.set_estop(bool(on))
-            if self.servo is not None and on:
-                try:
-                    self.servo.center()
-                except Exception as exc:  # 舵机收腿失败不应影响急停本身
-                    self._note_error("servo_estop", exc)
+        if center and on:
+            self._center_servo()
+
+    def _center_servo(self) -> None:
+        """所有舵机回中位（安全位）；失败只记错误，不影响急停本身。"""
+        if self.servo is None:
+            return
+        try:
+            self.servo.center()
+        except Exception as exc:
+            self._note_error("servo_estop", exc)
 
     def _pose(self):
         return (self.eng.body[0], self.eng.body[1], self.eng.body[2])
@@ -368,13 +385,26 @@ class SimWorld:
     @staticmethod
     def _finite(value, name: str) -> float:
         """控制指令必须是有限值：nan/inf/字符串直接拒绝（评审 P1-11）。"""
-        x = float(value)
+        try:
+            x = float(value)
+        except (TypeError, ValueError):
+            # 统一成 ValueError，Web 层才能稳定回 400 而不是 500
+            raise ValueError("%s 非法（不是数字）：%r" % (name, value))
         if not math.isfinite(x):
             raise ValueError("%s 非法（非有限值）：%r" % (name, value))
         return max(-1.0, min(1.0, x))
 
     def apply(self, payload: Dict) -> Dict:
+        center_now = False
         with self.lock:
+            # 手柄/网页的一次性动作：request 是旧协议字段（gamepad 已经在发），
+            # 归一成下面的 estop/clear_faults/reset，否则真机上按键没有任何反应。
+            req = str(payload.get("request") or "").strip().lower()
+            if req in ("clear_estop", "clear_faults", "reset"):
+                payload = dict(payload)
+                key = "estop" if req == "clear_estop" else req
+                if payload.get(key) is None:
+                    payload[key] = False if req == "clear_estop" else True
             if "vx" in payload:
                 self.joy.vx = self._finite(payload["vx"], "vx")
             if "vy" in payload:
@@ -384,10 +414,11 @@ class SimWorld:
             if payload.get("joy_stop"):
                 self.joy = Command()
             if payload.get("estop") is True:
-                self._set_estop(True)
+                self._set_estop(True, center=False)
+                center_now = True
                 self.joy = Command()
             elif payload.get("estop") is False:
-                self._set_estop(False)
+                self._set_estop(False, center=False)
             if "fault" in payload and payload["fault"]:
                 lid = str(payload["fault"])
                 if lid not in self.robot.leg_ids:
@@ -403,12 +434,17 @@ class SimWorld:
                 self.task = TaskState(self.task.cfg, self.pipeline)
                 self.joy = Command()
                 if estop:
-                    self._set_estop(True)
+                    self._set_estop(True, center=False)
+                    center_now = True
             if "voice" in payload:
                 text = str(payload["voice"]).strip()
                 if text:
                     self.asr.push(text)
-            return {"ok": True, "estop": self.eng.estop, "health": self.health}
+            estop = bool(self.eng.estop)
+            health = self.health
+        if center_now:
+            self._center_servo()              # 锁外做 I2C，急停请求不被总线拖住
+        return {"ok": True, "estop": estop, "health": health}
 
     def state(self) -> Dict:
         with self.lock:
@@ -433,6 +469,7 @@ class SimWorld:
                              "mic": self.mic.stats() if self.mic is not None else None,
                              "cloud": self.cloud.stats()}
             tel["health"] = self.health
+            tel["margin_stopped"] = self._margin_stopped
             tel["errors"] = list(self.errors[-5:])
             tel["servo"] = self.servo.stats() if self.servo is not None else None
             return tel
@@ -506,6 +543,13 @@ class SimWorld:
         self._thread = None
         if th is not None and th.is_alive():
             th.join(timeout=2.0)
+        # 先等控制线程退出再关总线：避免 deinit 与正在进行的 set_pulse 抢 I2C
+        bus = getattr(self.servo, "bus", None)
+        if bus is not None and hasattr(bus, "close"):
+            try:
+                bus.close()
+            except Exception:
+                pass
 
     def _advance(self, elapsed: float) -> None:
         """推进一个时间片：语音 → 感知（限频）→ 任务 → 步态。
@@ -558,9 +602,20 @@ class SimWorld:
         if safety == "tilt":
             self._set_estop(True)
             self._note_error("safety", "tilt %.1f° 超过上限，已急停" % self.eng.tilt_deg)
+        elif safety == "margin_stop":
+            # 步态层已经停车（gait.step），这里只把降级状态显式暴露给遥测
+            with self.lock:
+                was = self._margin_stopped
+                self._margin_stopped = True
+                if self.health == "ok":
+                    self.health = "degraded"
+            if not was:                   # 只记一次，避免 errors 被刷满
+                self._note_error("safety", "支撑裕度低于 stop_margin，步态已自动停车")
         elif safety == "margin_low" and self.health == "ok":
             with self.lock:
                 self.health = "degraded"
+        if safety != "margin_stop":
+            self._margin_stopped = False
         for line in new_speech:
             if line:
                 self.last_reply = line

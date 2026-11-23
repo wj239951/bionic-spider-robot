@@ -137,7 +137,8 @@ class Target:
     def as_dict(self) -> Dict:
         return {"id": self.tid, "cls": self.cls_name, "color": self.color,
                 "conf": round(self.conf, 2),
-                "dist": round(self.distance, 2) if self.distance else None,
+                # 0.0 是合法距离（贴脸），只有 None 才是“测不出”
+                "dist": round(self.distance, 2) if self.distance is not None else None,
                 "bearing_deg": round(math.degrees(self.bearing), 1),
                 "box": list(self.box)}
 

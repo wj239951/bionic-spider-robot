@@ -23,7 +23,10 @@ import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence
 
+from ..log import get_logger
+
 DEFAULT_US_PER_DEG = 500.0 / 90.0
+_log = get_logger("servo_bridge")
 
 
 @dataclass
@@ -140,9 +143,13 @@ def make_servo_bridge(servo_cfg: Optional[Dict], bus=None):
     """从 servo.yaml 风格配置造桥；没有总线/标定就返回 None（桌面仿真不接）。"""
     cfg = servo_cfg or {}
     s = cfg.get("servo", cfg)
-    if not s.get("enabled", bus is not None):
-        return None
     cal = ServoCalibration.from_dict(cfg)
+    if not s.get("enabled", bus is not None):
+        if cal.channels:
+            # 真机大面积“舵机不动”都卡在这里：标定文件在，但没开 enabled
+            _log.warning("servo.yaml 有 %d 路标定，但 servo.enabled 不是 true：桥不输出",
+                         len(cal.channels))
+        return None
     if not cal.channels:
         return None
     if bus is None:

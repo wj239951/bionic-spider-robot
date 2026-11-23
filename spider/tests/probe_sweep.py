@@ -31,10 +31,17 @@ def trial(stride, cycle, duty, vx):
 
 
 print("stride  cycle  v(m/s)   bob(mm)   z(mm)        margin(mm)  sag(mm)")
-for stride in (0.028, 0.035, 0.045, 0.055, 0.065):
-    for cycle in (0.72, 0.60):
-        v = stride / (0.60 * cycle)
-        r = trial(stride, cycle, 0.60, v)
-        print("%4.0fmm  %.2fs  %.3f    %5.1f    %5.1f..%5.1f   %5.1f      %.2f"
-              % (stride * 1000, cycle, r["v"], r["bob"], r["zmin"], r["zmax"],
-                 r["margin"], r["sag"]))
+
+
+def main():
+    for stride in (0.028, 0.035, 0.045, 0.055, 0.065):
+        for cycle in (0.72, 0.60):
+            v = stride / (0.60 * cycle)
+            r = trial(stride, cycle, 0.60, v)
+            print("%4.0fmm  %.2fs  %.3f    %5.1f    %5.1f..%5.1f   %5.1f      %.2f"
+                  % (stride * 1000, cycle, r["v"], r["bob"], r["zmin"], r["zmax"],
+                     r["margin"], r["sag"]))
+
+
+if __name__ == "__main__":
+    main()

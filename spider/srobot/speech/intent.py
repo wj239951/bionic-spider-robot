@@ -101,6 +101,25 @@ CLOUD_ACTIONS = ("move", "turn", "stop", "seek", "follow", "return", "sit",
                  "descend", "ascend", "speed", "confirm", "unknown")
 
 
+def _canon_slot(value: str, table: Dict[str, List[str]]) -> str:
+    """云端槽位归一：英文枚举 / 中文别名 / 大小写混杂都收，认不出就留空。
+
+    不归一的话 target="瓶子" 会被当成未知类别，感知层永远匹配不到。
+    """
+    v = str(value or "").strip().lower()
+    if not v:
+        return ""
+    if v in table:
+        return v
+    for en, alts in table.items():
+        if any(v == str(a).lower() for a in alts):
+            return en
+    for en, alts in table.items():
+        if any(str(a) in v for a in alts):
+            return en
+    return ""
+
+
 def from_cloud(raw: str, obj: Dict) -> Intent:
     """把大模型返回的 JSON 转成 Intent。字段不合法就当成 unknown（宁可听不懂，不要瞎动）。"""
     act = str((obj or {}).get("action", "")).strip().lower()
@@ -127,8 +146,8 @@ def from_cloud(raw: str, obj: Dict) -> Intent:
         speed_scale = 1.0
     it = Intent(action=act, raw=raw, confidence=0.9, direction=direction,
                 speed_scale=speed_scale,
-                target=str((obj or {}).get("target", "") or "").strip(),
-                color=str((obj or {}).get("color", "") or "").strip())
+                target=_canon_slot((obj or {}).get("target", ""), TARGETS),
+                color=_canon_slot((obj or {}).get("color", ""), COLORS))
     return it
 
 

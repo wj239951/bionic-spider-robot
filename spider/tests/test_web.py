@@ -26,8 +26,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _node():
-    for c in (shutil.which("node"),
-              r"C:\Users\Administrator\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe"):
+    """找 node：PATH 优先，再试各平台常见安装位置（不写死某台机器的用户目录）。"""
+    for c in (shutil.which("node"), shutil.which("node.exe"),
+              r"C:\Program Files\nodejs\node.exe",
+              "/usr/bin/node", "/usr/local/bin/node"):
         if c and os.path.exists(c):
             return c
     return None

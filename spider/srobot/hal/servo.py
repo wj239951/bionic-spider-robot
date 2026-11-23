@@ -12,6 +12,10 @@ import time
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
+from ..log import get_logger
+
+_log = get_logger("servo")
+
 PULSE_MIN = 500.0
 PULSE_MAX = 2500.0
 PULSE_CENTER = 1500.0
@@ -115,12 +119,34 @@ class Pca9685Bus(ServoBus):
             pass
 
 
+def _channel_count(s: dict) -> int:
+    """通道数：servo.yaml 的 channels 是标定列表，也允许写成数量，两种都要能读。"""
+    if "channels_count" in s:
+        try:
+            return int(s["channels_count"])
+        except (TypeError, ValueError):
+            pass
+    ch = s.get("channels", 16)
+    if isinstance(ch, (list, tuple)):
+        return len(ch)
+    try:
+        return int(ch)
+    except (TypeError, ValueError):
+        return 16
+
+
 def make_bus(cfg: dict) -> ServoBus:
     s = (cfg or {}).get("servo", cfg or {})
-    if s.get("backend") == "pca9685":
+    backend = str(s.get("backend") or "").strip().lower()
+    if backend == "pca9685":
         try:
             return Pca9685Bus(int(s.get("i2c_bus", 1)), int(s.get("address", 0x40)),
                               int(s.get("freq", 50)))
-        except Exception:
-            pass
-    return MockServoBus(int(s.get("channels", 16)))
+        except Exception as exc:
+            # 不能静默退回 Mock：真机上“仿真在动、舵机不动”，排查成本极高
+            raise RuntimeError("PCA9685 初始化失败：%s（检查 I2C 接线与 adafruit 库）" % exc) from exc
+    if not backend and s.get("enabled"):
+        # 只写 enabled、没写 backend：桌面能跑，真机上舵机不会动，必须提示出来
+        _log.warning("servo.enabled 为 true 但未设置 servo.backend：使用 MockBus，"
+                     "真机不会动作；真机请设 backend: pca9685")
+    return MockServoBus(_channel_count(s))

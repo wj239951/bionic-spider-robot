@@ -31,6 +31,9 @@ def load_memory() -> PeopleMemory:
     m = dict(cfg.get("memory") or {})
     if not m.get("path"):
         m["path"] = os.path.join(ROOT, "models", "people.json")
+    elif not os.path.isabs(str(m["path"])):
+        # face.yaml 写的是 models/people.json：固定锚到 spider/，不随 CWD 漂移
+        m["path"] = os.path.join(ROOT, str(m["path"]))
     m.setdefault("match_threshold", float(cfg.get("threshold", 0.62)))
     return PeopleMemory(**{k: v for k, v in m.items()
                            if k in ("path", "match_threshold", "merge_threshold",

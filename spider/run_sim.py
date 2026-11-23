@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import signal
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -28,12 +29,35 @@ def load():
     return legs.build_robot(rc), gait.GaitConfig.from_dict(gc)
 
 
+def _resolve_models(cfg):
+    """把 models/... 锚到项目根：从任何 CWD 启动都能找到模型（配置里写的是相对路径）。"""
+    if not isinstance(cfg, dict):
+        return cfg
+    for key, value in list(cfg.items()):
+        if isinstance(value, str) and value.replace("\\", "/").startswith("models/"):
+            cfg[key] = os.path.join(ROOT, *value.replace("\\", "/").split("/"))
+        elif isinstance(value, dict):
+            _resolve_models(value)
+    return cfg
+
+
 def load_side_cfg(name: str) -> dict:
     """读 configs/<name>.yaml；文件不存在就返回空字典（老配置照样能跑）。"""
     path = os.path.join(ROOT, "configs", name + ".yaml")
     if not os.path.exists(path):
         return {}
-    return config.load(path) or {}
+    return _resolve_models(config.load(path) or {})
+
+
+def _install_sigterm() -> None:
+    """systemd stop 发 SIGTERM：转成 SystemExit，让 finally 里的 camera/servo/端口释放生效。"""
+    def _bye(_signum, _frame):
+        raise SystemExit(0)
+
+    try:
+        signal.signal(signal.SIGTERM, _bye)
+    except (AttributeError, ValueError, OSError):
+        pass            # Windows/非主线程：没这个语义就跳过
 
 
 def apply_speech_flag(cfg: dict, force) -> dict:
@@ -141,6 +165,7 @@ def record_gif(path: str, seconds: float, size=(760, 560), fps: float = 12.0):
     frames = []
     n_frames = int(seconds * fps)
     si = 0
+    cur = {}                       # 脚本为空时下面 cur.get 不能未定义
     for fi in range(n_frames):
         t = fi / fps
         while si < len(SCRIPT) and SCRIPT[si][0] <= t:
@@ -222,6 +247,7 @@ def main() -> int:
     from srobot.log import setup
 
     setup()
+    _install_sigterm()
     ap = argparse.ArgumentParser(description="八足蜘蛛机器人仿真")
     ap.add_argument("--web", action="store_true", help="启动网页控制台")
     ap.add_argument("--port", type=int, default=8000)
@@ -272,7 +298,11 @@ def main() -> int:
         servo_cfg = load_side_cfg("servo")
         bridge = None
         if servo_cfg:
-            bridge = make_servo_bridge(servo_cfg)   # 需 servo.enabled: true；无硬件自动用 MockBus
+            try:
+                bridge = make_servo_bridge(servo_cfg)   # 需 servo.enabled: true；无硬件自动用 MockBus
+            except Exception as exc:
+                # PCA9685 起不来时不能让整个控制台起不来：仿真仍然可看
+                print("[舵机] 未接入：%s（仿真照常运行，不输出到真机）" % exc, flush=True)
         world = SimWorld(robot, cfg, remote_port=args.remote_port,
                          task_cfg=TaskConfig.from_dict(task_side) if task_side else None,
                          perception_cfg=load_side_cfg("perception"),

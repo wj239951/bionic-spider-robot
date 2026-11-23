@@ -11,6 +11,9 @@ min_size: 40               # Haar 最小人脸像素；广角下可以放到 30
 score_thres: 0.6
 interval: 1.0              # 每 1 s 检测一次（比找物慢没关系）
 camera_index: null         # 人脸用第二颗相机时填设备号（如 2）；null = 用主画面
+# 接口变更：人脸专用那一路的来源；csi = 走 picamera2（Pi 5 的 CSI 排线相机）
+camera_source: null        # null | csi
+af: true                   # CSI 相机连续自动对焦（Camera Module 3 支持；定焦模块忽略）
 
 # 识别（可选）：先用 tools/face_enroll.py 登记，再打开
 gallery: models/faces.json

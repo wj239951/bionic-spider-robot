@@ -24,12 +24,24 @@ from srobot.perception.face import (FaceGallery, FaceRecognizer,  # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def _abs_models(cfg):
+    """把 models/... 锚到项目根：从别的 CWD 启动也能找到模型与人脸库。"""
+    if not isinstance(cfg, dict):
+        return cfg
+    for key, value in list(cfg.items()):
+        if isinstance(value, str) and value.replace("\\", "/").startswith("models/"):
+            cfg[key] = os.path.join(ROOT, *value.replace("\\", "/").split("/"))
+        elif isinstance(value, dict):
+            _abs_models(value)
+    return cfg
+
+
 def load_cfg():
     path = os.path.join(ROOT, "configs", "face.yaml")
     cfg = config.load(path) if os.path.exists(path) else {}
     cfg = cfg or {}
     cfg["enabled"] = True
-    return cfg
+    return _abs_models(cfg)
 
 
 def read_image(path):
@@ -118,8 +130,10 @@ def main() -> int:
     if not added:
         print("一张都没登记成功")
         return 1
-    gallery.save()
-    print("已登记 %s：%d 条样本 → %s" % (args.name, added, gallery.path))
+    written = gallery.save()
+    print("已登记 %s：%d 条样本 → %s" % (args.name, added, written or gallery.path))
+    if gallery.load_failed:
+        print("注意：旧人脸库读取失败，本次写到 %s；确认内容无误后手工覆盖原文件。" % written)
     return 0
 
 

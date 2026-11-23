@@ -14,6 +14,10 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from PIL import Image, ImageDraw, ImageFilter
 
+from ..log import get_logger
+
+_log = get_logger("camera")
+
 
 @dataclass
 class CameraParams:
@@ -228,12 +232,16 @@ def make_camera(cfg: Dict, objects: Sequence[SceneObject], pose_fn) -> CameraBas
     if src == "usb":
         try:
             return UsbCamera(params, int((c or {}).get("index", 0)))
-        except Exception:
-            pass
+        except Exception as exc:
+            # 退回合成相机必须留痕：否则“改了 source 却没生效”极难发现
+            _log.warning("USB 相机打开失败（index=%s）：%s，已退回合成相机",
+                         (c or {}).get("index", 0), exc)
     elif src == "csi":
         try:
             return CsiCamera(params, int((c or {}).get("index", 0)),
-                             int((c or {}).get("warmup", 3)))
-        except Exception:
-            pass
+                             int((c or {}).get("warmup", 3)),
+                             af=bool((c or {}).get("af", True)))
+        except Exception as exc:
+            _log.warning("CSI 相机打开失败（index=%s）：%s，已退回合成相机",
+                         (c or {}).get("index", 0), exc)
     return SyntheticCamera(params, objects, pose_fn)

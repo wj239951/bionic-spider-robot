@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """生成全部 3D 打印件：STL + 预览图 + 清单。
 
-尺寸全部来自代码里的几何参数（股节/胫节 70 mm、髋位 ±82/±28、站高等），
-改 configs/robot.yaml 后重跑本脚本即可更新结构件。
+尺寸全部来自代码里的几何参数（与 configs/robot.yaml 对齐）：
+股节/胫节轴孔距 45 mm，髋位 ±52/±18 mm × ±27/±30 mm，
+底盘 120×70×3 mm，站立时机身板离地 55 mm。改 robot.yaml 后重跑本脚本即可更新结构件。
 """
 from __future__ import annotations
 

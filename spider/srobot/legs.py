@@ -111,7 +111,11 @@ class Leg:
         delta = clamp(delta_req, self.delta_min, self.delta_max)
         L_used = self.eff_len(delta)
 
-        beta = math.atan2(-dz, r) if r > 1e-9 else math.pi / 2
+        if r > 1e-9:
+            beta = math.atan2(-dz, r)
+        else:
+            # r≈0 时 atan2 分母为 0：按竖直方向取符号，向上目标（dz>0）应得 −90°
+            beta = math.pi / 2 if dz <= 0 else -math.pi / 2
         theta2 = beta - self.alpha(delta)
 
         # 实际足端偏差：径向 + 竖直都要算。旧实现只算径向（且 hypot(x,0)≡abs(x)），

@@ -106,4 +106,6 @@ journalctl -u robot -f          # 看日志
 | 连不上网页 | `systemctl status robot`；`ss -ltnp \| grep 8000` |
 | 没声音 | `aplay -l` 有没有声卡；`tts.backend` 是否配了能用的后端 |
 | 语音没反应 | `arecord -l` 设备号；`speech.mic.device`；遥测里 `mic.level` 是否随说话跳动 |
-| 舵机不动 | `i2cdetect -y 1` 看 PCA9685 地址（默认 0x40）；`servo.yaml` 是否标定过 |
+| 舵机不动 | `i2cdetect -y 1` 看 PCA9685 地址（默认 0x40）；`servo.yaml` 里 `servo.enabled` 是否为 `true`、`servo.backend` 是否为 `pca9685`（缺省会回落 MockBus）；启动日志里有没有“servo.enabled 不是 true”或“未设置 servo.backend”的 warning |
+| 舵机顶住/嗡嗡响 | `servo.yaml` 的 `min_us/max_us` 是不是 `--mock` 产物（700–2300 保守值或 620–2380 仿真值），真机需重跑 `tools/calibrate.py` 并人工核对 |
+| 重启后麦克风被占 | `systemctl stop robot` 后 `pgrep arecord` 应为空；旧版不 wait/close 管道时会残留 |

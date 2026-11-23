@@ -132,8 +132,10 @@ spider/
 ### 整机自主（不接笔记本）
 
 麦克风采集环在 `srobot/speech/mic.py`：`arecord` 读 16 kHz 裸流 → 按 100 ms 分帧 →
-能量 VAD（预卷 300 ms、拖尾 500 ms）→ `asr.feed()`。零新依赖；缺 `arecord` 或缺模型时
-自动退回文字通道并打印原因，不会崩。开关在 `configs/speech.yaml` 的 `mic.enabled`，
+能量 VAD（预卷 300 ms、拖尾 500 ms）→ `asr.feed()`。`mic.vad: false` 时没有“拖尾结束”信号，
+改为按 `end_window_ms`（默认 3000 ms）切句后再整句上传（HttpAsr 靠这个信号发请求）。
+零新依赖；缺 `arecord` 或缺模型时自动退回文字通道并打印原因，不会崩。
+开关在 `configs/speech.yaml` 的 `mic.enabled`，
 或命令行 `run_sim.py --web --speech`；遥测 `speech.mic` 段能看到电平、喂块数、是否在说话。
 
 完整自主链路：
@@ -200,6 +202,28 @@ python tools/gamepad.py --js0 --calibrate     rem 打印原始 js 轴号/键号
 默认按 xpad 轴号重映射（右摇杆 X 在 js 轴 3）；别的驱动可用 `--axis-map 0:0,1:1,2:2,3:3` 纠正。
 解析逻辑（`JsState`）有 9 项合成字节单测，不需要真实手柄；真机设备读取需在树莓派上验证。
 
+## 舵机接入（真机）
+
+树莓派上 PCA9685 的接线与部署见 `deploy/README.md`。软件侧三步：
+
+1. **启用**：`configs/servo.yaml` 的 `servo.enabled` 必须是 `true`，且必须写
+   `backend: pca9685`；只写 `enabled` 不写 `backend` 会回落到 MockBus（启动日志有 warning），
+   现象同样是“仿真在动、舵机完全不动”。
+2. **标定**：`python tools/calibrate.py --pca9685 --i2c 1`。PCA9685 **没有电流采样**，
+   脚本不会假装扫到了机械限位——它写 700–2300 µs 的保守值并以退出码 2 结束。
+   真机必须人工小幅微调 `min_us/max_us`，再 `python tools/calibrate.py --check` 确认。
+3. **反装**：某一路装反了用 `--invert 1,3`（按通道号）重新生成，写进 `inverted: true`，
+   运行期 `servo_bridge` 会取反角度。
+
+`--mock` 生成的 620–2380 只是仿真产物，**不要直接拿去驱动真舵机**：行程偏宽会顶住机械限位、
+持续堵转发热。急停时序（`safety.estop_ms=200`）与真实行程都必须在真机上复测。
+
+### 模型文件路径
+
+配置里的 `models/...` 会在启动时锚到项目根（`run_sim.py` 的 `_resolve_models`、
+`tools/face_enroll.py` 的 `_abs_models`），所以从任意 CWD 启动都能找到模型；
+自己写脚本直接调 `SimWorld` 时仍需保证 CWD 在 `spider/`，或传绝对路径。
+
 ## 参数怎么调
 
 改 `configs/` 里的 YAML，不用动代码：
@@ -222,3 +246,5 @@ python tools/gamepad.py --js0 --calibrate     rem 打印原始 js 轴号/键号
    换真机时把 `camera.source` 改成 `usb` 即可，上层不动。树莓派 CSI 排线相机需以 `libcamerify` 兼容层启动，或改用 USB 相机。
 3. 0.083 m/s 已接近这套腿长/站高的上限，1 米约 12 秒——演示场地按 2×3 米准备，别承诺“跑得快”。
 4. 颜色检测器只认 4 种高饱和色；换成 YOLOv8n 后类别才真正打开。
+5. 真机舵机链路只做了桌面可验证的部分（50 Hz 抽稀、限位夹紧、急停回中）；真实行程、堵转电流、
+   200 ms 急停时序与 systemd 下 `arecord` 释放都需要在树莓派上复测，见 `deploy/README.md` 的排查表。

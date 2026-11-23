@@ -126,6 +126,9 @@ class MicCapture:
         self._proc: Optional[subprocess.Popen] = None
         self._thread: Optional[threading.Thread] = None
         self._running = False
+        # vad: false 时没有拖尾结束信号，靠固定窗口切句（否则整句上传型 ASR 永不发请求）
+        self.end_window_ms = max(500, int(cfg.get("end_window_ms", 3000)))
+        self._no_vad_ms = 0
         self.error = ""
         self.fed_chunks = 0
         self.fed_bytes = 0
@@ -158,12 +161,25 @@ class MicCapture:
 
     def stop(self) -> None:
         self._running = False
-        if self._proc is not None:
+        proc = self._proc
+        self._proc = None
+        if proc is not None:
+            # terminate 之外还要 wait/close stdout：否则 read() 阻塞在管道上，
+            # systemd 重启时 arecord 会残留并占着声卡。
             try:
-                self._proc.terminate()
+                proc.terminate()
+                proc.wait(timeout=1.0)
+            except Exception:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=0.5)
+                except Exception:
+                    pass
+            try:
+                if proc.stdout is not None:
+                    proc.stdout.close()
             except Exception:
                 pass
-            self._proc = None
         if self._thread is not None:
             self._thread.join(timeout=1.0)
             self._thread = None
@@ -180,14 +196,16 @@ class MicCapture:
             self._proc = subprocess.Popen(
                 self.command, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, bufsize=0)
+            proc = self._proc
             n = self.chunk_bytes()
-            while self._running and self._proc is not None:
-                buf = self._proc.stdout.read(n)   # type: ignore[union-attr]
+            while self._running and self._proc is proc:
+                buf = proc.stdout.read(n)   # type: ignore[union-attr]
                 if not buf:
                     break
                 self._handle(buf)
         except Exception as exc:                  # 声卡被占用等
-            self.error = "采集线程异常：%s" % exc
+            if self._running:                     # stop() 主动终止进程不算错误
+                self.error = "采集线程异常：%s" % exc
         finally:
             self._running = False
 
@@ -216,7 +234,14 @@ class MicCapture:
         try:
             self.asr.feed(payload)
             # 一句话结束：整句上传型 ASR（HttpAsr）在这一刻才真正发请求
-            if was_speaking and not self.vad.speaking:
+            ended = was_speaking and not self.vad.speaking
+            if not self.use_vad:
+                # 没有 VAD 就没有“拖尾结束”信号：按固定窗口切句
+                self._no_vad_ms += self.chunk_ms
+                if self._no_vad_ms >= self.end_window_ms:
+                    self._no_vad_ms = 0
+                    ended = True
+            if ended:
                 end = getattr(self.asr, "end_utterance", None)
                 if end is not None:
                     end()
@@ -235,6 +260,7 @@ class MicCapture:
             "device": self.device,
             "rate": self.rate,
             "vad": bool(self.use_vad),
+            "end_window_ms": int(self.end_window_ms),
             "level": round(float(self.vad.level), 4),
             "speaking": bool(self.vad.speaking),
             "utterances": int(self.utterances),

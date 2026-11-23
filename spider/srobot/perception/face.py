@@ -27,7 +27,10 @@ import os
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence
 
+from ..log import get_logger
+
 DEFAULT_THRESHOLD = 0.62      # 余弦相似度阈值：同人通常 >0.7，异人 <0.5
+_log = get_logger("face")
 
 
 @dataclass
@@ -123,7 +126,9 @@ def make_face_detector(cfg: Optional[Dict] = None) -> FaceDetectorBase:
                                      float(cfg.get("score_thres", 0.6)),
                                      tuple(cfg.get("input_size", (320, 240))))
         return HaarFaceDetector(int(cfg.get("min_size", 40)))
-    except Exception:
+    except Exception as exc:
+        # 静默退回会让“开了人脸但永远没人脸”难以排查，至少留一行日志
+        _log.warning("人脸检测器初始化失败（backend=%s）：%s，已退回 NullFaceDetector", kind, exc)
         return NullFaceDetector()
 
 
@@ -146,6 +151,7 @@ class FaceGallery:
         self.path = path or ""
         self.threshold = float(threshold)
         self.items: List[Dict] = []
+        self.load_failed = False     # 旧文件读失败：保存时走 .new 旁路，不覆盖好档
         if self.path and os.path.exists(self.path):
             self.load()
 
@@ -159,16 +165,24 @@ class FaceGallery:
                     self.threshold = float(data["threshold"])
             else:
                 self.items = list(data)
-        except Exception:
+            self.load_failed = False
+        except Exception as exc:
             self.items = []
+            self.load_failed = True
+            _log.warning("人脸库读取失败（%s）：本次保存会写到 .new 旁路，不覆盖旧档", exc)
 
-    def save(self) -> None:
+    def save(self) -> str:
+        """原子写（先 .tmp 再 replace）；旧档读失败时写 .new 并返回实际路径。"""
         if not self.path:
-            return
+            return ""
         os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
-        with open(self.path, "w", encoding="utf-8") as f:
+        target = self.path + ".new" if self.load_failed else self.path
+        tmp = target + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"threshold": self.threshold, "faces": self.items}, f,
                       ensure_ascii=False, indent=1)
+        os.replace(tmp, target)
+        return target
 
     def add(self, name: str, emb: Sequence[float], note: str = "") -> None:
         self.items.append({"name": name, "emb": [round(float(v), 5) for v in emb], "note": note})

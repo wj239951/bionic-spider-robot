@@ -262,9 +262,13 @@ class Handler(BaseHTTPRequestHandler):
         if not self._auth_ok():
             self._unauthorized()
             return
-        # 入参校验（评审 P1-11）：坏 Content-Length / 超大 body / 坏 JSON 都返回 400，
-        # 绝不把异常抛进 http.server 的默认栈打印。
-        raw_len = self.headers.get("Content-Length", "0") or "0"
+        # 入参校验（评审 P1-11）：缺长度 / 坏 Content-Length / 超大 body / 坏 JSON
+        # 都在这里拦住，绝不把异常抛进 http.server 的默认栈打印。
+        raw_len = self.headers.get("Content-Length")
+        if raw_len is None or not str(raw_len).strip():
+            # 不支持 chunked：没有长度就不知道读多少，当 0 会把空对象当成指令执行
+            self._fail(411, "length required")
+            return
         try:
             n = int(raw_len)
         except (TypeError, ValueError):

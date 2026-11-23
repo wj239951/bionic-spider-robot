@@ -20,6 +20,9 @@ mic:
   vad_threshold: 0.012     # 噪声大就调高（0.02~0.04），太迟钝就调低
   preroll_ms: 300
   hangover_ms: 500         # 必须 >0，sherpa 靠尾部静音断句
+  # 接口变更：vad: false 时没有“拖尾结束”信号，按这个窗口切句后整句上传
+  # （HttpAsr 依赖它；纯流式后端可不管）。下限 500 ms。
+  end_window_ms: 3000
   # 需要特殊参数时可整条覆盖：
   # command: [arecord, -q, -t, raw, -f, S16_LE, -r, "16000", -c, 1, -D, plughw:1,0]
 

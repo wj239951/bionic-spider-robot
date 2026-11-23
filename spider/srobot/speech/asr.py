@@ -10,6 +10,10 @@ import time
 from dataclasses import dataclass
 from typing import Callable, List, Optional
 
+from ..log import get_logger
+
+_log = get_logger("asr")
+
 
 # ---------------------------------------------------------------- ASR
 class AsrBackend:
@@ -198,8 +202,9 @@ def make_asr(cfg: dict, cloud=None) -> AsrBackend:
     if kind == "sherpa-onnx":
         try:
             return SherpaAsr(cfg["model_dir"], cfg.get("sample_rate", 16000))
-        except Exception:
-            pass
+        except Exception as exc:
+            # 降级本身没问题，但要能看出为什么没走真模型
+            _log.warning("sherpa-onnx 不可用：%s，已退回文字通道", exc)
     return TextAsr()
 
 

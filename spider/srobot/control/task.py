@@ -309,7 +309,11 @@ class TaskState:
             return Command()
 
         if self.mode in (Mode.SEEK, Mode.FOLLOW):
-            return self._autonomy(dt, targets)
+            cmd = self._autonomy(dt, targets)
+            if self.mode == Mode.CLARIFY:
+                # 本帧刚进入澄清态：立即停车，不能一边问“是哪一个”一边朝第一个候选走
+                return Command()
+            return cmd
 
         return Command()
 
@@ -352,7 +356,10 @@ class TaskState:
                 self.stats["seek_fail"] += 1
                 self.say("没找到")
                 return Command()
-            return Command(wz=cfg.search_wz)
+            half = max(1.0, float(cfg.search_timeout) / 4.0)
+            # 正反交替扫：单向转 8 s 只能看到一侧，扫不到身后的目标
+            wz = cfg.search_wz if int(self._search_t / half) % 2 == 0 else -cfg.search_wz
+            return Command(wz=wz)
 
         self.locked = cand
         self._search_t = 0.0

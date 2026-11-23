@@ -1,6 +1,8 @@
 # 由 tools/calibrate.py 自动生成，勿手改。
 # 每路记录：行程上下限、中位、是否反装。换舵机后重跑一次即可。
 servo:
+  enabled: true
+  # 真机必须再加一行：backend: pca9685（缺省 = MockBus，只出仿真，不驱动真舵机）
   channels:
     - {name: L1_yaw, channel: 0, min_us: 660, max_us: 2340, center_us: 1500, inverted: false}
     - {name: L1_pitch, channel: 1, min_us: 660, max_us: 2340, center_us: 1500, inverted: false}
