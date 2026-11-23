@@ -191,7 +191,9 @@ def check_yaml(path: str) -> int:
     if conservative:
         print("  [保守值] %d/%d 路为 %.0f–%.0f us：无电流采样的产物，需人工核对"
               % (conservative, len(chans), SAFE_MIN_US, SAFE_MAX_US))
-    if len(spans) >= 12 and all(s > 1500 for s in spans) and (max(spans) - min(spans)) <= 140:
+    if (conservative == 0 and len(spans) >= 12
+            and all(s > 1500 for s in spans)
+            and (max(spans) - min(spans)) <= 140):
         print("  [疑似 mock] %d 路行程均超过 1500 us 且几乎一致：多半是 --mock 产物"
               % len(spans))
     print("共 %d 路，%d 路需要处理" % (len(chans), bad))

@@ -396,54 +396,59 @@ class SimWorld:
 
     def apply(self, payload: Dict) -> Dict:
         center_now = False
-        with self.lock:
-            # 手柄/网页的一次性动作：request 是旧协议字段（gamepad 已经在发），
-            # 归一成下面的 estop/clear_faults/reset，否则真机上按键没有任何反应。
-            req = str(payload.get("request") or "").strip().lower()
-            if req in ("clear_estop", "clear_faults", "reset"):
-                payload = dict(payload)
-                key = "estop" if req == "clear_estop" else req
-                if payload.get(key) is None:
-                    payload[key] = False if req == "clear_estop" else True
-            if "vx" in payload:
-                self.joy.vx = self._finite(payload["vx"], "vx")
-            if "vy" in payload:
-                self.joy.vy = self._finite(payload["vy"], "vy")
-            if "wz" in payload:
-                self.joy.wz = self._finite(payload["wz"], "wz")
-            if payload.get("joy_stop"):
-                self.joy = Command()
-            if payload.get("estop") is True:
-                self._set_estop(True, center=False)
-                center_now = True
-                self.joy = Command()
-            elif payload.get("estop") is False:
-                self._set_estop(False, center=False)
-            if "fault" in payload and payload["fault"]:
-                lid = str(payload["fault"])
-                if lid not in self.robot.leg_ids:
-                    raise ValueError("未知腿 ID: %r" % (lid,))
-                cur = self.eng.mask.get(lid, True)
-                self.eng.set_fault(lid, cur)
-            if payload.get("clear_faults"):
-                self.eng.clear_faults()
-            if payload.get("reset") is True:
-                # 复位不解除急停：旧实现重建引擎时丢了急停状态，等于静默解急停
-                estop = bool(self.eng.estop or self.task.estop)
-                self.eng = GaitEngine(self.robot, self.gcfg)
-                self.task = TaskState(self.task.cfg, self.pipeline)
-                self.joy = Command()
-                if estop:
+        try:
+            with self.lock:
+                # 手柄/网页的一次性动作：request 是旧协议字段（gamepad 已经在发），
+                # 归一成下面的 estop/clear_faults/reset，否则真机上按键没有任何反应。
+                req = str(payload.get("request") or "").strip().lower()
+                if req in ("clear_estop", "clear_faults", "reset"):
+                    payload = dict(payload)
+                    key = "estop" if req == "clear_estop" else req
+                    if payload.get(key) is None:
+                        payload[key] = False if req == "clear_estop" else True
+                if "vx" in payload:
+                    self.joy.vx = self._finite(payload["vx"], "vx")
+                if "vy" in payload:
+                    self.joy.vy = self._finite(payload["vy"], "vy")
+                if "wz" in payload:
+                    self.joy.wz = self._finite(payload["wz"], "wz")
+                if payload.get("joy_stop"):
+                    self.joy = Command()
+                if payload.get("estop") is True:
                     self._set_estop(True, center=False)
                     center_now = True
-            if "voice" in payload:
-                text = str(payload["voice"]).strip()
-                if text:
-                    self.asr.push(text)
-            estop = bool(self.eng.estop)
-            health = self.health
-        if center_now:
-            self._center_servo()              # 锁外做 I2C，急停请求不被总线拖住
+                    self.joy = Command()
+                elif payload.get("estop") is False:
+                    self._set_estop(False, center=False)
+                if "fault" in payload and payload["fault"]:
+                    lid = str(payload["fault"])
+                    if lid not in self.robot.leg_ids:
+                        raise ValueError("未知腿 ID: %r" % (lid,))
+                    cur = self.eng.mask.get(lid, True)
+                    self.eng.set_fault(lid, cur)
+                if payload.get("clear_faults"):
+                    self.eng.clear_faults()
+                if payload.get("reset") is True:
+                    # 复位不解除急停：旧实现重建引擎时丢了急停状态，等于静默解急停
+                    estop = bool(self.eng.estop or self.task.estop)
+                    self.eng = GaitEngine(self.robot, self.gcfg)
+                    self.task = TaskState(self.task.cfg, self.pipeline)
+                    self.joy = Command()
+                    if estop:
+                        self._set_estop(True, center=False)
+                        center_now = True
+                if "voice" in payload:
+                    text = str(payload["voice"]).strip()
+                    if text:
+                        self.asr.push(text)
+                estop = bool(self.eng.estop)
+        finally:
+            if center_now:
+                # 锁外做 I2C（急停请求不被总线拖住）；放 finally 里，
+                # 同一请求后续字段校验抛错（如未知腿 ID）也不能吞掉回中。
+                self._center_servo()
+        with self.lock:
+            health = self.health      # 回中失败会把 health 置 degraded，这里取最新值
         return {"ok": True, "estop": estop, "health": health}
 
     def state(self) -> Dict:

@@ -522,6 +522,20 @@ def test_estop_keeps_center_after_frames():
     assert br.stats()["estop_hold_ms"] == 200.0
 
 
+def test_estop_centers_even_when_request_raises():
+    """急停回中必须在 finally：同一请求后续字段非法也不能把 16 路留在旧姿态。"""
+    cal, bus, br = _servo_setup()
+    w = load_world(servo_bridge=br)
+    for ch in cal.channels.values():
+        bus.set_pulse(ch.channel, ch.center_us + 120)   # 先制造“不在中位”
+    with pytest.raises(ValueError):
+        w.apply({"estop": True, "fault": "BOGUS"})     # 急停已置位，fault 校验抛错
+    assert w.state()["estop"] is True, "急停必须已锁存"
+    off = [ch.channel for ch in cal.channels.values()
+           if bus.pos[ch.channel] != ch.center_us]
+    assert not off, "异常路径跳过了急停回中：%s" % off
+
+
 def test_gait_config_estop_hold_wired():
     """M3：gait.yaml 的 safety.estop_ms 真正作用到舵机急停保持窗口。"""
     cal, _bus, br = _servo_setup()

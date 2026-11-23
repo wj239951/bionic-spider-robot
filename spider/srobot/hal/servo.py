@@ -145,8 +145,13 @@ def make_bus(cfg: dict) -> ServoBus:
         except Exception as exc:
             # 不能静默退回 Mock：真机上“仿真在动、舵机不动”，排查成本极高
             raise RuntimeError("PCA9685 初始化失败：%s（检查 I2C 接线与 adafruit 库）" % exc) from exc
-    if not backend and s.get("enabled"):
-        # 只写 enabled、没写 backend：桌面能跑，真机上舵机不会动，必须提示出来
-        _log.warning("servo.enabled 为 true 但未设置 servo.backend：使用 MockBus，"
-                     "真机不会动作；真机请设 backend: pca9685")
+    if s.get("enabled") and backend != "mock":
+        if backend:
+            # backend 写错（如 pca9685x）同样会退 Mock：必须把原值打出来
+            _log.warning("servo.backend=%r 无法识别（仅支持 pca9685 / mock）：使用 MockBus，"
+                         "真机不会动作", s.get("backend"))
+        else:
+            # 只写 enabled、没写 backend：桌面能跑，真机上舵机不会动，必须提示出来
+            _log.warning("servo.enabled 为 true 但未设置 servo.backend：使用 MockBus，"
+                         "真机不会动作；真机请设 backend: pca9685")
     return MockServoBus(_channel_count(s))
