@@ -102,6 +102,7 @@ def main() -> int:
 
     print("遥控已连接：%s   按 A 急停，B 解除，X 恢复故障腿" % args.robot)
     prev_estop = False
+    latched_estop = False          # 机器人侧急停锁存（收到应答后更新）
     last_post = 0.0
     last_sent = None
     try:
@@ -111,7 +112,8 @@ def main() -> int:
                 time.sleep(0.05)
                 continue
             axes, btns = r
-            st = map_state(axes, btns, args.max_vx, args.max_vy, args.max_wz, prev_estop)
+            st = map_state(axes, btns, args.max_vx, args.max_vy, args.max_wz,
+                           prev_estop, latched_estop)
             now = time.time()
             if now - last_post >= 1.0 / args.hz:
                 last_post = now

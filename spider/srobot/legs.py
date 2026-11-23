@@ -114,16 +114,18 @@ class Leg:
         beta = math.atan2(-dz, r) if r > 1e-9 else math.pi / 2
         theta2 = beta - self.alpha(delta)
 
-        # 实际足端半径（膝角被限位时的偏差）
-        r_act = math.hypot(L_used * math.cos(beta), 0.0) if L_used * math.cos(beta) >= 0 else 0.0
-        sag = r_act - r
+        # 实际足端偏差：径向 + 竖直都要算。旧实现只算径向（且 hypot(x,0)≡abs(x)），
+        # 导致“竖直目标超过腿长”被误标为可达（评审 P3-2）。
+        r_act = abs(L_used * math.cos(beta)) if L_used * math.cos(beta) >= 0 else 0.0
+        z_act = -L_used * math.sin(beta)
+        sag = math.hypot(r_act - r, z_act - dz)
         return JointState(
             theta1=theta1,
             theta2=theta2,
             delta=delta,
             length=L_used,
             sag=sag,
-            reachable=abs(sag) < 1e-4,
+            reachable=sag < 1e-4,
         )
 
     def tuck(self) -> JointState:

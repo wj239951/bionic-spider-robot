@@ -87,6 +87,8 @@ class SherpaAsr(AsrBackend):
         self._lock = threading.Lock()
 
     def start(self) -> None:
+        if self._rec is not None:
+            return                      # 幂等：重复调用不重建识别器
         import sherpa_onnx  # type: ignore
 
         self._sherpa = sherpa_onnx

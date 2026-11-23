@@ -182,8 +182,10 @@ class StatusDisplay:
         if self.cjk:
             head = "任务 %s  步态 %s" % (g("task", "mode", default="-"),
                                        g("mode", default="-"))
-            info = "%.0f%% 感知L%s 麦%s 语%s" % (
-                float(g("battery", default=100) or 100),
+            batt = g("battery", default=None)
+            batt_txt = "--" if batt is None else "%.0f%%" % float(batt)
+            info = "%s 感知L%s 麦%s 语%s" % (
+                batt_txt,
                 g("perception", "level", default="?"),
                 "通" if g("speech", "mic", "running") else "关",
                 str(g("speech", "tts", "name", default="-"))[:4])

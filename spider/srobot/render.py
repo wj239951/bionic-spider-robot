@@ -2,7 +2,7 @@
 """等距视图渲染（纯 Pillow，无 OpenGL 依赖）。
 
 为什么自己画而不上 MuJoCo 渲染：一是评审笔记本上零依赖就能跑，二是它同时充当
-“网页画面源”，MJPEG 推的就是这里出的帧；MuJoCo 只用于物理验证，见 sim/mujoco_model.py。
+“网页画面源”，MJPEG 推的就是这里出的帧；MuJoCo 只用于物理验证（本仓库未包含该模型文件）。
 """
 from __future__ import annotations
 
@@ -118,7 +118,7 @@ def render(eng, robot, size=(760, 560), hud=True, title=None) -> Image.Image:
         img = Image.alpha_composite(img.convert("RGBA"), layer).convert("RGB")
         d = ImageDraw.Draw(img)
 
-    # ---- 腿：先画远端（y 大）再画近端 ----
+    # ---- 腿：按 hip_y 排序，保证左右腿的遮挡关系稳定 ----
     order = sorted(robot.legs, key=lambda L: (L.hip_y))
     for leg in order:
         rt = eng.legs[leg.id]
@@ -214,7 +214,8 @@ def _draw_hud(img: Image.Image, eng, robot, title=None) -> Image.Image:
     x0 = img.size[0] - 250
     y = 12
     mode = {"tetrapod": "交替四足" if cjk else "TETRAPOD",
-            "wave": "波状（降级）" if cjk else "WAVE (degraded)"}[eng.mode]
+            "wave": "波状（降级）" if cjk else "WAVE (degraded)",
+            "protect": "保护姿态" if cjk else "PROTECT (defensive)"}.get(eng.mode, eng.mode)
     rows = [
         ("模式", mode),
         ("速度", "%.3f m/s" % eng.speed),

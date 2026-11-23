@@ -14,3 +14,5 @@ detector:
   input_size: 320            # 320 比 640 快约 4 倍，小机器人够用
   conf: 0.35
   classes: [bottle, box, cup]
+  # 颜色档：检测哪些颜色（默认 red/blue/green/yellow；加 white 会略增扫描耗时）
+  # colors: [red, blue, green, yellow]

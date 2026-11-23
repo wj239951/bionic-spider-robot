@@ -24,7 +24,7 @@ class CameraParams:
     cx: float = 240.0
     cy: float = 160.0
     mount_height: float = 0.085     # 相机离地高度
-    pitch_deg: float = -6.0         # 下俯为正（相机略向下看）
+    pitch_deg: float = -6.0         # 下俯为正；默认 -6 = 略上仰（便于看人）
     fov_h_deg: float = 62.0
 
     @staticmethod
@@ -139,6 +139,9 @@ class SyntheticCamera(CameraBase):
         if self._t % 2 == 0:
             img = img.filter(ImageFilter.GaussianBlur(0.4))
         return img
+
+    # 统一取帧接口：上层只依赖 read()；render 保留为旧名，避免破坏已有调用
+    read = render
 
 
 class UsbCamera(CameraBase):

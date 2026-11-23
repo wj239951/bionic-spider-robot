@@ -39,10 +39,21 @@ class GaitConfig:
     stop_margin: float = 0.0
     degrade_margin: float = 0.025   # 静态裕度低于此值就降级为波状（随整机尺寸缩放）
     probe_margin: float = 0.010     # 试跑两圈后的动态裕度下限
+    # 安全联锁（对应 gait.yaml 的 safety 段；旧实现整段无人读取）
+    safety_enabled: bool = True
+    safety_estop_ms: float = 200.0
+    safety_max_tilt_deg: float = 18.0
 
     @staticmethod
     def from_dict(d: Dict) -> "GaitConfig":
-        g = d.get("gait", d)
+        g = dict(d.get("gait", d) or {})
+        s = dict(d.get("safety") or {})
+        if "estop_ms" in s:
+            g["safety_estop_ms"] = float(s["estop_ms"])
+        if "max_tilt_deg" in s:
+            g["safety_max_tilt_deg"] = float(s["max_tilt_deg"])
+        if "enabled" in s:
+            g["safety_enabled"] = bool(s["enabled"])
         return GaitConfig(**{k: v for k, v in g.items() if k in GaitConfig.__dataclass_fields__})
 
 
@@ -78,7 +89,8 @@ class GaitEngine:
         self.duty = cfg.duty
         self.offsets: Dict[str, float] = {}
         self.com_shift = (0.0, 0.0)
-        self.margin = 0.0
+        self.margin = 1.0                 # 裕度联锁用；首帧前视为安全
+        self.tilt_deg = 0.0               # 机身倾角（真机由 IMU 更新；当前为占位）
         self.legs: Dict[str, LegRuntime] = {}
         self.t = 0.0
         self.estop = False
@@ -131,22 +143,22 @@ class GaitEngine:
                 worst = min(worst, geom.polygon_margin(self.com_shift, geom.convex_hull(pts)))
             else:
                 worst = -1.0
-        degrade = (min(avail.values()) <= self.cfg.wave_gait_threshold) or (worst < self.cfg.degrade_margin)
-        # 若静态判据勉强通过，再做一次“跑两圈”的试算，用真实摆动过程的最小裕度判定
+        degrade = (min(avail.values(), default=0) <= self.cfg.wave_gait_threshold) \
+            or (worst < self.cfg.degrade_margin)
+        # 若静态判据勉强通过，再做一次“跑两圈”的试算，用真实摆动过程的最小裕度判定。
+        # 旧实现在同一次 _rebuild 里把 tetrapod 试探重复跑了两遍（下面又一次），
+        # 这里合并成一遍，并改用配置项 probe_margin（旧代码硬编码 0.010）。
         if (not degrade) and nf > 0 and self._allow_probe:
             probe_margin = self._probe_cycle("tetrapod")
-            if probe_margin < 0.010:
-                degrade = True
             worst = min(worst, probe_margin)
+            if probe_margin < self.cfg.probe_margin:
+                degrade = True
         self.mode = "wave" if degrade else "tetrapod"
-        if nf > 0 and self._allow_probe:
-            if self.mode == "tetrapod" and self._probe_cycle("tetrapod") < self.cfg.probe_margin:
-                self.mode = "wave"
-            if self.mode == "wave":
-                pm = self._probe_cycle("wave")
-                worst = min(worst, pm)
-                if pm < 0.0:
-                    self.mode = "protect"
+        if self.mode == "wave" and nf > 0 and self._allow_probe:
+            pm = self._probe_cycle("wave")
+            worst = min(worst, pm)
+            if pm < 0.0:
+                self.mode = "protect"
         self.group_margin = worst
         self._apply_mode(self.mode)
 
@@ -211,18 +223,37 @@ class GaitEngine:
         return (bx + c * lx - s * ly, by + s * lx + c * ly, 0.0)
 
     def set_fault(self, leg_id: str, faulty: Optional[bool] = None) -> None:
+        if leg_id not in self.robot.leg_ids:
+            # 库级也要校验：HTTP 入口已挡，但脚本/单测/未来调用点仍可能注入脏 ID
+            raise ValueError("未知腿 ID: %r" % (leg_id,))
         if faulty is None:
             faulty = self.mask.get(leg_id, True)
         self.mask[leg_id] = not faulty
         self._rebuild()
 
     def clear_faults(self) -> None:
-        for lid in self.robot.leg_ids:
-            self.mask[lid] = True
+        # 重建掩码而不是逐个置 True：旧实现清不掉非法 ID 造成的“幽灵键”
+        self.mask = {lid: True for lid in self.robot.leg_ids}
         self._rebuild()
 
     def set_estop(self, on: bool) -> None:
         self.estop = bool(on)
+
+    def safety_check(self) -> str:
+        """运行时安全联锁（供仿真/真机主循环调用）。返回 "" 表示安全。
+
+        gait.yaml 的 safety 段旧实现整段无人读取：这里把 max_tilt_deg /
+        min_margin / stop_margin 真正接进运行时判定。
+        """
+        if not self.cfg.safety_enabled:
+            return ""
+        if self.tilt_deg > self.cfg.safety_max_tilt_deg:
+            return "tilt"
+        if self.margin < self.cfg.stop_margin:
+            return "margin_stop"
+        if self.margin < self.cfg.min_margin:
+            return "margin_low"
+        return ""
 
     # ------------------------------------------------------------------ 主循环
     def step(self, dt: float, cmd: Command) -> None:
@@ -233,6 +264,15 @@ class GaitEngine:
             vx = vy = wz = 0.0
         if self.mode == "protect":
             vx = vy = wz = 0.0
+
+        # 裕度联锁（旧实现只在启动自检里用 min_margin，运行时从不生效）：
+        # 支撑裕度低于 stop_margin → 直接停；低于 min_margin → 降速。
+        if self.margin < cfg.stop_margin:
+            vx = vy = wz = 0.0
+        elif self.margin < cfg.min_margin:
+            vx *= 0.6
+            vy *= 0.6
+            wz *= 0.6
 
         # 速度限幅
         vx = clamp(vx, -cfg.max_vx, cfg.max_vx)
@@ -270,7 +310,9 @@ class GaitEngine:
         self.body[2] = wrap_pi(self.body[2] + wz * dt)
         self.speed = math.hypot(vwx, vwy)
 
-        if moving:
+        # 停机时若还有摆动腿，继续推进相位让它落地（旧实现相位冻结，腿会停在半空）
+        has_swing = any(rt.state == "swing" for rt in self.legs.values())
+        if moving or has_swing:
             self.phase = (self.phase + dt / cycle) % 1.0
 
         # ---- 各腿状态机 ----
@@ -345,7 +387,7 @@ class GaitEngine:
         pts = []
         for leg in self.robot.legs:
             rt = self.legs[leg.id]
-            if rt.state in ("stance", "fault") and rt.state == "stance":
+            if rt.state == "stance":
                 pts.append((rt.foot[0], rt.foot[1]))
         com = (bx + cy * self.com_shift[0] - sy * self.com_shift[1],
                by + sy * self.com_shift[0] + cy * self.com_shift[1])

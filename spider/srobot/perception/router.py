@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional
 
 from . import Target
+from ..log import get_logger
 
 LEVELS = {1: "远程模型", 2: "本地模型", 3: "本地颜色", 0: "无视觉"}
 
@@ -42,10 +43,15 @@ class RemoteTargetSource:
         self._recv_count = 0
         self._bad = 0
 
-    def poll(self) -> Optional[List[Target]]:
-        """有新数据就返回目标列表；超过 timeout 没收到返回 None（上级降级）。"""
+    def poll(self, max_packets: int = 64) -> Optional[List[Target]]:
+        """有新数据就返回目标列表；超过 timeout 没收到返回 None（上级降级）。
+
+        `max_packets` 限制单次排空上限：对端 flooding 时主循环不会被 UDP 拖死。
+        """
         got = False
-        while True:
+        n = 0
+        while n < max_packets:
+            n += 1
             try:
                 data, _addr = self.sock.recvfrom(65535)
             except (BlockingIOError, OSError):
@@ -77,10 +83,27 @@ class RemoteTargetSource:
 
 
 def _to_target(d: Dict) -> Target:
-    box = tuple(d.get("box", (0, 0, 0, 0)))
+    """把 UDP JSON 转成 Target；字段缺失/类型错误/非有限值一律抛 ValueError，
+    由 poll() 计入 bad，绝不让畸形数据进入主循环。"""
+    def _num(v, name: str) -> float:
+        x = float(v)
+        if not math.isfinite(x):
+            raise ValueError("%s 非有限值: %r" % (name, v))
+        return x
+
+    if not isinstance(d, dict):
+        raise ValueError("目标不是对象: %r" % (d,))
+    box_raw = d.get("box", (0, 0, 0, 0))
+    if not isinstance(box_raw, (list, tuple)) or len(box_raw) != 4:
+        raise ValueError("box 必须是 4 元组: %r" % (box_raw,))
+    box = tuple(int(_num(v, "box")) for v in box_raw)
+    dist = d.get("dist")
+    if dist is not None:
+        dist = _num(dist, "dist")
     return Target(tid=int(d.get("id", 0)), cls_name=str(d.get("cls", "")),
-                  color=str(d.get("color", "")), conf=float(d.get("conf", 0.0)),
-                  box=box, distance=d.get("dist"), bearing=math.radians(float(d.get("bearing_deg", 0.0))))
+                  color=str(d.get("color", "")), conf=_num(d.get("conf", 0.0), "conf"),
+                  box=box, distance=dist,
+                  bearing=math.radians(_num(d.get("bearing_deg", 0.0), "bearing_deg")))
 
 
 def pack_targets(targets: List[Target], extra: Optional[Dict] = None) -> bytes:
@@ -106,6 +129,8 @@ class TargetRouter:
         self.remote = remote
         self.level = 3
         self.backend = LEVELS[3]
+        self.last_error = ""
+        self._log = get_logger("router")
         self.changes: List[Dict] = []
         self._last_level = 3
 
@@ -132,13 +157,23 @@ class TargetRouter:
                 return self.onnx_fn(frame)
             except Exception:
                 self.onnx_fn = None      # 一次失败就永久降级，避免每帧抛异常
-        # 3) 本地颜色
+        # 3) 本地颜色/检测
         self.level, self.backend = 3, LEVELS[3]
         self._set(3)
-        return self.local_fn(frame)
+        try:
+            return self.local_fn(frame)
+        except Exception as exc:
+            # 本地感知也挂了：降到第 4 档（无视觉），任务状态机会转搜索/停车
+            self.last_error = "local_fn: %s" % exc
+            self.level, self.backend = 0, LEVELS[0]
+            self._set(0)
+            self._log.warning("本地感知失效，降级到无视觉：%s", exc)
+            return []
 
     def telemetry(self) -> Dict:
         out = {"level": self.level, "backend": self.backend}
+        if self.last_error:
+            out["error"] = self.last_error
         if self.remote is not None:
             out["remote"] = self.remote.stats
         if self.changes:

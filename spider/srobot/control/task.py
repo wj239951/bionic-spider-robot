@@ -36,7 +36,7 @@ class TaskConfig:
     search_wz: float = 0.55
     search_timeout: float = 8.0
     clarify_timeout: float = 4.0
-    max_vx: float = 0.10
+    max_vx: float = 0.085        # 与 gait.yaml 的 max_vx 保持一致（评审 P2-2 单一真源）
     max_wz: float = 0.55
     bearing_gain: float = 1.8
     bearing_deadband: float = 0.10
@@ -91,12 +91,16 @@ class TaskState:
         self.mode = Mode.IDLE
         self.estop = False
         self.speech: List[str] = []
+        self._spoken_ptr = 0
         self.target: Optional[Intent] = None
         self.locked: Optional[Target] = None
         self._t_state = 0.0
         self._search_t = 0.0
         self.winch = WinchState()
         self.progress = ""
+        self.speed_gear = 1.0            # 语音“快一点/慢一点”调整的速度系数
+        self._follow_arrived = False     # FOLLOW 到达后保持跟随，不退出模式
+        self._pipeline_warned = False
         self._candidates: List[Target] = []
         self._cand_idx = 0
         self._clarify_t = 0.0
@@ -107,7 +111,18 @@ class TaskState:
     def say(self, text: str) -> None:
         self.speech.append(text)
         if len(self.speech) > 30:
+            removed = len(self.speech) - 30
             del self.speech[:-30]
+            self._spoken_ptr = max(0, self._spoken_ptr - removed)
+
+    def pop_new_speech(self) -> List[str]:
+        """返回上次取过之后新产生的句子（按序号消费，不再按文本去重）。
+
+        旧实现用“文本是否重复”去重，导致重复指令（第二句「停」）被永久静音。
+        """
+        out = self.speech[self._spoken_ptr:]
+        self._spoken_ptr = len(self.speech)
+        return list(out)
 
     def _enter(self, mode: Mode) -> None:
         self.mode = mode
@@ -123,15 +138,25 @@ class TaskState:
             return self._on_confirm(it)
 
         if it.action == "stop":
-            self._enter(Mode.IDLE)
             self.winch.stop()
-            self.say("停")
+            if self.estop:
+                # 急停中收到“停”：保持急停，不要悄悄把状态改成 IDLE
+                self.say("急停中，请先解除急停")
+            else:
+                self._enter(Mode.IDLE)
+                self.target = None
+                self.say("停")
+            return self.speech[-1]
+
+        # 急停期间丢弃一切运动/自主指令（旧实现只拦 seek/follow，move/turn 会被缓存
+        # 并在解除急停后被执行 1.5 秒）。
+        motion_actions = ("seek", "follow", "move", "turn", "speed", "return",
+                          "descend", "ascend", "sit")
+        if self.estop and it.action in motion_actions:
+            self.say("急停中，指令已忽略")
             return self.speech[-1]
 
         self.target = it
-        if it.action in ("seek", "follow") and self.estop:
-            self.say("急停状态下不能自主移动")
-            return self.speech[-1]
 
         if it.action == "seek":
             if not it.target:
@@ -163,7 +188,23 @@ class TaskState:
             self.say("趴下")
             return self.speech[-1]
 
-        if it.action in ("move", "turn", "speed"):
+        if it.action == "speed":
+            # 调速：调整速度系数（0.6x ~ 1.4x），不再“解析成功却零输出”
+            faster = ("快" in it.raw) or ("加速" in it.raw)
+            self.speed_gear = min(1.4, self.speed_gear + 0.2) if faster else max(0.6, self.speed_gear - 0.2)
+            self.say("速度 %.1fx" % self.speed_gear)
+            return self.speech[-1]
+
+        if it.action == "return":
+            # 无里程计时的保守实现：后退 1.5 秒；真机接里程计后再改为回原点。
+            self._enter(Mode.MANUAL)
+            self._t_state = -1.5
+            self.target = Intent(action="move", direction="backward", raw=it.raw,
+                                 speed_scale=self.speed_gear)
+            self.say("返回（后退）")
+            return self.speech[-1]
+
+        if it.action in ("move", "turn"):
             # 单句运动指令：给 1.5 秒的开环动作，然后回 IDLE
             self._enter(Mode.MANUAL)
             self._t_state = -1.5
@@ -208,13 +249,19 @@ class TaskState:
 
     # ---------------------------------------------------------------- 安全
     def set_estop(self, on: bool) -> None:
+        """急停单一语义：置位时清掉待执行指令；解除时无条件回 IDLE 并清 target。"""
         self.estop = bool(on)
         if self.estop:
             self._enter(Mode.ESTOP)
             self.winch.stop()
+            self.target = None
+            self._t_state = 0.0
             self.say("急停")
-        elif self.mode == Mode.ESTOP:
+        else:
             self._enter(Mode.IDLE)
+            self.target = None
+            self._t_state = 0.0
+            self.say("急停解除")
 
     # ---------------------------------------------------------------- 主循环
     def step(self, dt: float, joy: Command, targets: Sequence[Target]) -> Command:
@@ -237,11 +284,13 @@ class TaskState:
             if self._t_state < 0:
                 it = self.target
                 if it and it.action == "move":
-                    s = {"forward": 1, "backward": -1}.get(it.direction, 0)
-                    return Command(vx=0.06 * s * it.speed_scale, wz=0.0)
+                    vx = {"forward": 1, "backward": -1}.get(it.direction, 0)
+                    vy = {"left": 1, "right": -1}.get(it.direction, 0)   # 世界 y 向左为正
+                    scale = 0.06 * it.speed_scale * self.speed_gear
+                    return Command(vx=vx * scale, vy=vy * 0.05 * self.speed_gear, wz=0.0)
                 if it and it.action == "turn":
                     s = {"left": 1, "right": -1}.get(it.direction, 0)
-                    return Command(wz=0.45 * s)
+                    return Command(wz=0.45 * s * self.speed_gear)
             return Command()
 
         if self.mode == Mode.DESCEND:
@@ -293,6 +342,9 @@ class TaskState:
                     self._enter(Mode.CLARIFY)
                     self.say("我看到%d个%s，是%s吗？" % (len(same), self._cls_cn(cls),
                                                        self._side_cn(same[0].bearing)))
+        if cand is None and self.pipeline is None and not self._pipeline_warned:
+            self._pipeline_warned = True
+            self.say("没有感知管线，只能原地搜索")
         if cand is None:
             self._search_t += dt
             if self._search_t > cfg.search_timeout:
@@ -314,16 +366,26 @@ class TaskState:
         if err > 0.05 and abs(b) < 0.55:
             cmd.vx = max(0.0, min(cfg.max_vx, err * cfg.dist_gain))
         box_h = cand.box[3] - cand.box[1] if hasattr(cand, "box") else 0
-        if (d <= want_dist + 0.12 or box_h >= cfg.stop_box_px) and abs(b) < 0.30:
-            was = self.mode
+        reached = (d <= want_dist + 0.12 or box_h >= cfg.stop_box_px) and abs(b) < 0.30
+        if self.mode == Mode.FOLLOW:
+            # 跟随语义：到达后保持 FOLLOW 并零速待命；目标再走开就继续跟（旧实现到达即 IDLE）
+            if reached:
+                if not self._follow_arrived:
+                    self._follow_arrived = True
+                    self.stats["follow"] += 1
+                    self.say("到了")
+                return Command()
+            self._follow_arrived = False
+            cmd.vx *= self.speed_gear
+            cmd.wz *= self.speed_gear
+            return cmd
+        if reached:
             self._enter(Mode.IDLE)
-            if was == Mode.SEEK:
-                self.stats["seek_ok"] += 1
-                self.say("找到了")
-            else:
-                self.stats["follow"] += 1
-                self.say("到了")
-            cmd = Command()
+            self.stats["seek_ok"] += 1
+            self.say("找到了")
+            return Command()
+        cmd.vx *= self.speed_gear
+        cmd.wz *= self.speed_gear
         return cmd
 
     # ---------------------------------------------------------------- 遥测

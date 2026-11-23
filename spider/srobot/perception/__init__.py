@@ -96,11 +96,12 @@ DEFAULT_HEIGHTS = {
 
 
 class MonocularRanger:
-    """d = f·H / h；并对框是否触底做简单修正。"""
+    """d = f·H / h（单目测距）；目前只做数值夹紧，未做“框是否触底”的修正。"""
 
     def __init__(self, fy: float, heights: Optional[Dict[str, float]] = None,
-                 img_h: int = 320, min_px: int = 12):
+                 img_h: int = 320, min_px: int = 12, fx: Optional[float] = None):
         self.fy = fy
+        self.fx = fy if fx is None else fx
         self.heights = dict(DEFAULT_HEIGHTS)
         if heights:
             self.heights.update(heights)
@@ -115,12 +116,12 @@ class MonocularRanger:
         if not H:
             return None
         dist = self.fy * H / h
-        # 目标越靠画面下方越近，用底边做一次一致性检查
+        # 注：旧注释声称“用底边做一致性检查”，实际未实现；这里只做数值夹紧。
         return max(0.2, min(6.0, dist))
 
     def bearing(self, d: Detection, cx: float) -> float:
-        """水平偏角（弧度，左正）。"""
-        return math.atan2(cx - d.cx, self.fy)
+        """水平偏角（弧度，左正）。水平方向应使用 fx，旧实现误用 fy（当前 fx==fy 掩盖）。"""
+        return math.atan2(cx - d.cx, self.fx)
 
 
 @dataclass
@@ -170,7 +171,12 @@ class PerceptionPipeline:
         """按类别/颜色筛选，多候选取“面积大、居中、置信度高”。"""
         cands = [t for t in targets if (not cls_name or t.cls_name == cls_name)]
         if color:
-            cands = [t for t in cands if t.color == color] or cands
+            strict = [t for t in cands if t.color == color]
+            if not strict:
+                # 颜色不符就返回 None（报“没找到”），绝不静默换成别的颜色，
+                # 否则会出现“找红瓶子锁到蓝瓶子”的错答。
+                return None
+            cands = strict
         if not cands:
             return None
         def score(t: Target) -> float:

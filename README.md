@@ -21,7 +21,7 @@
 pip install numpy pillow
 python spider/run_sim.py --selftest        # 10 秒输出全部关键指标
 python spider/run_sim.py --web             # 浏览器打开 127.0.0.1:8000
-python -m pytest spider/tests -q           # 132 项自动测试
+python -m pytest spider/tests -q           # 180 项自动测试
 ```
 
 真机（树莓派 5）：
@@ -59,7 +59,7 @@ spider/
 │  ├─ memory/            人物记忆（在线聚类 + 持久化）
 │  └─ control/           任务状态机
 ├─ tools/                容错矩阵、舵机标定、手柄、视觉基准、人脸登记
-├─ tests/                132 项测试
+├─ tests/                180 项测试
 └─ deploy/               systemd 自启 + 联网/热点配置说明
 
 docs/
@@ -93,6 +93,7 @@ docs/
 | [`采购清单-型号版.md`](采购清单-型号版.md) | 硬件型号与数量 |
 | [`采购方案-第一批.md`](采购方案-第一批.md) | 分两批采购 + 到货验收流程 |
 | [`恢复说明.md`](恢复说明.md) | 换机恢复记录、环境坑与对策 |
+| [`docs/评审修复说明.md`](docs/评审修复说明.md) | 两份代码评审的修复清单、本地验证结果、实机联调待办 |
 
 ## 隐私
 

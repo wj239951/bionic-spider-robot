@@ -14,14 +14,15 @@
 from __future__ import annotations
 
 import json
+import os
 import struct
 import time
 import urllib.error
 import urllib.request
 from typing import Callable, Dict, List, Optional, Tuple
 
-# 意图的固定字段，供大模型按 schema 输出
-INTENT_FIELDS = ("action", "target", "color", "raw")
+# 意图的固定字段（与 speech/intent.py 的 Intent 对齐），供大模型按 schema 输出
+INTENT_FIELDS = ("action", "target", "color", "direction", "speed_scale")
 
 
 def wav_bytes(pcm: bytes, rate: int = 16000, channels: int = 1, width: int = 2) -> bytes:
@@ -76,7 +77,9 @@ class CloudApi:
     def __init__(self, cfg: Optional[Dict] = None, poster: Optional[Callable] = None):
         cfg = cfg or {}
         self.enabled = bool(cfg.get("enabled", False))
-        self.api_key = str(cfg.get("api_key", "") or "")
+        self.api_key = str(cfg.get("api_key", "") or ""
+                           or os.environ.get("SROBOT_CLOUD_API_KEY", "")
+                           or os.environ.get("OPENAI_API_KEY", ""))
         self.asr_url = str(cfg.get("asr_url", "") or "")
         self.llm_url = str(cfg.get("llm_url", "") or "")
         self.asr_model = str(cfg.get("asr_model", "whisper-1"))
@@ -124,12 +127,17 @@ class CloudApi:
         if not self.llm_ready() or not text:
             return None
         vocab = vocab or {}
+        # 统一 schema 真源：动作/方向词表都来自 speech/intent.py，避免提示词与校验表两张皮
+        from ..speech.intent import CLOUD_ACTIONS, DIRECTIONS
+
+        dirs = [d for d, _ in DIRECTIONS]
         sys_prompt = (
             "你是机器人指令解析器。只输出 JSON，不要解释。"
-            "字段：action（SEEK/STOP/COME/SPIN/FOLLOW/UNKNOWN 之一）、"
+            "字段：action（%s 之一）、direction（%s 之一，或空串）、"
             "target（目标物名，如 bottle/box/cup，没有就空串）、"
-            "color（red/blue/yellow/green/空串）。"
-            "可用词表：%s" % json.dumps(vocab, ensure_ascii=False)
+            "color（red/blue/yellow/green/空串）、speed_scale（0.5~1.5，默认 1）。"
+            "可用词表：%s"
+            % ("/".join(CLOUD_ACTIONS), "/".join(dirs), json.dumps(vocab, ensure_ascii=False))
         )
         payload = {
             "model": self.llm_model,
@@ -150,7 +158,13 @@ class CloudApi:
             obj = json.loads(content) if content else {}
             if not isinstance(obj, dict) or "action" not in obj:
                 raise ValueError("返回结构不对：%r" % (content[:80],))
-            return {k: str(obj.get(k, "") or "") for k in ("action", "target", "color")}
+            out = {k: str(obj.get(k, "") or "") for k in INTENT_FIELDS
+                   if k != "speed_scale"}
+            try:
+                out["speed_scale"] = float(obj.get("speed_scale", 1.0) or 1.0)
+            except (TypeError, ValueError):
+                out["speed_scale"] = 1.0
+            return out
         except Exception as exc:
             self.fails += 1
             self.last_error = "LLM: %s" % exc

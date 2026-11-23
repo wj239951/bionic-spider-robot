@@ -88,6 +88,7 @@ class PeopleMemory:
         self.save_thumb = bool(save_thumb)
         self.people: Dict[str, Person] = {}
         self.loaded = False
+        self.load_failed = False
         self.error = ""
         if self.path:
             self.load()
@@ -113,20 +114,27 @@ class PeopleMemory:
             self.loaded = True
         except Exception as exc:
             self.error = "记忆载入失败: %s" % exc
+            self.load_failed = True          # 禁止后续 save() 覆盖原文件
             self.people = {}
 
     def save(self) -> bool:
         if not self.path:
             return False
+        # 载入失败说明原文件可能已损坏：绝不覆盖它，改写旁路文件留待人工恢复。
+        side = bool(getattr(self, "load_failed", False))
+        target = (self.path + ".new") if side else self.path
         try:
-            d = os.path.dirname(os.path.abspath(self.path))
+            d = os.path.dirname(os.path.abspath(target))
             os.makedirs(d or ".", exist_ok=True)
-            tmp = self.path + ".tmp"
+            tmp = target + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump({"version": 1, "match_threshold": self.match_threshold,
                            "people": [p.as_dict() for p in self.people.values()]},
                           f, ensure_ascii=False)
-            os.replace(tmp, self.path)          # 原子替换
+            os.replace(tmp, target)          # 原子替换
+            if side:
+                self.error = "记忆载入失败，新数据写入 %s（原档案未被覆盖）" % target
+                return False
             return True
         except Exception as exc:
             self.error = "记忆保存失败: %s" % exc
@@ -166,8 +174,9 @@ class PeopleMemory:
         c = p.centroid()
         dists = [(1.0 - cosine(e, c), i) for i, e in enumerate(p.emb)]
         dists.sort()
-        if dists and dists[0][0] > 0.02:        # 新样本比库里最差的还接近质心 → 替换
-            p.emb[dists[0][1]] = list(map(float, emb))
+        # 淘汰「离质心最远」的样本；旧实现取 dists[0] 反而删最核心样本（认人越漂越偏）
+        if dists and dists[-1][0] > 0.02:
+            p.emb[dists[-1][1]] = list(map(float, emb))
 
     # ---------------------------------------------------------------- 维护
     def name_person(self, pid: str, name: str) -> bool:

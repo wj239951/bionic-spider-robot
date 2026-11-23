@@ -44,7 +44,7 @@ ACTIONS: List[Tuple[str, List[str]]] = [
     ("sit", ["蹲下", "趴下", "坐下", "趴"]),
     ("turn", ["左转", "右转", "向左", "向右", "转左", "转右", "掉头"]),
     ("move", ["走", "往前走", "向前走", "往前", "向前", "前进", "往前走一点",
-              "后退", "往后", "向后", "退后", "横移", "往左走", "往右走"]),
+              "后退", "往后", "向后", "退后", "往左走", "往右走"]),
     ("speed", ["慢一点", "慢点", "快一点", "快点", "加速", "减速"]),
 ]
 
@@ -104,9 +104,29 @@ CLOUD_ACTIONS = ("move", "turn", "stop", "seek", "follow", "return", "sit",
 def from_cloud(raw: str, obj: Dict) -> Intent:
     """把大模型返回的 JSON 转成 Intent。字段不合法就当成 unknown（宁可听不懂，不要瞎动）。"""
     act = str((obj or {}).get("action", "")).strip().lower()
+    # 兼容旧提示词里可能出现的 COME/SPIN（旧版提示词与白名单不一致的遗留）
+    act = {"come": "follow", "spin": "turn"}.get(act, act)
     if act not in CLOUD_ACTIONS:
         act = "unknown"
-    it = Intent(action=act, raw=raw, confidence=0.9,
+    direction = str((obj or {}).get("direction", "") or "").strip().lower()
+    if direction not in ("forward", "backward", "left", "right"):
+        direction = ""
+    if act == "move" and not direction:
+        # 模型没给方向时，用原句兜底推断，避免“解析成 move 却零输出”
+        if any(w in raw for w in ("后", "退")):
+            direction = "backward"
+        elif "左" in raw:
+            direction = "left"
+        elif "右" in raw:
+            direction = "right"
+        else:
+            direction = "forward"
+    try:
+        speed_scale = max(0.5, min(1.5, float((obj or {}).get("speed_scale", 1.0) or 1.0)))
+    except (TypeError, ValueError):
+        speed_scale = 1.0
+    it = Intent(action=act, raw=raw, confidence=0.9, direction=direction,
+                speed_scale=speed_scale,
                 target=str((obj or {}).get("target", "") or "").strip(),
                 color=str((obj or {}).get("color", "") or "").strip())
     return it

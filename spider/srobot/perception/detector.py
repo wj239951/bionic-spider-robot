@@ -47,6 +47,23 @@ COLOR_RULES = {
     "white": (200, 200, 195),
 }
 
+# YOLOv8 / COCO 80 类标准名称表（cid → 名字）。
+# 配置里的 classes 是「白名单」（按名字过滤），不是下标表——旧实现按 cid 取下标，
+# 导致 COCO 的 bottle(39) 被写成字符串 '39'。
+COCO80 = [
+    "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck", "boat",
+    "traffic light", "fire hydrant", "stop sign", "parking meter", "bench", "bird", "cat",
+    "dog", "horse", "sheep", "cow", "elephant", "bear", "zebra", "giraffe", "backpack",
+    "umbrella", "handbag", "tie", "suitcase", "frisbee", "skis", "snowboard", "sports ball",
+    "kite", "baseball bat", "baseball glove", "skateboard", "surfboard", "tennis racket",
+    "bottle", "wine glass", "cup", "fork", "knife", "spoon", "bowl", "banana", "apple",
+    "sandwich", "orange", "broccoli", "carrot", "hot dog", "pizza", "donut", "cake", "chair",
+    "couch", "potted plant", "bed", "dining table", "toilet", "tv", "laptop", "mouse",
+    "remote", "keyboard", "cell phone", "microwave", "oven", "toaster", "sink",
+    "refrigerator", "book", "clock", "vase", "scissors", "teddy bear", "hair drier",
+    "toothbrush",
+]
+
 
 def classify_color(px: Tuple[int, int, int]) -> Tuple[str, float]:
     """把像素归到最近的类别色，用于“红色的瓶子”这类修饰词。"""
@@ -105,7 +122,35 @@ class ColorBlobDetector(DetectorBase):
                     pts.append((x, y))
                 elif color == "yellow" and r > 140 and g > 120 and b < 0.7 * max(r, g):
                     pts.append((x, y))
+                elif color == "white" and min(r, g, b) > 170 and max(r, g, b) - min(r, g, b) < 25:
+                    pts.append((x, y))
         return pts
+
+    @staticmethod
+    def _components(pts: List[Tuple[int, int]], step: int = 2) -> List[List[Tuple[int, int]]]:
+        """8 邻接连通域标记（掩膜按 step 采样，邻居步长也是 step）。"""
+        ptset = set(pts)
+        seen = set()
+        offs = ((step, 0), (-step, 0), (0, step), (0, -step),
+                (step, step), (step, -step), (-step, step), (-step, -step))
+        comps: List[List[Tuple[int, int]]] = []
+        for p in pts:
+            if p in seen:
+                continue
+            stack = [p]
+            seen.add(p)
+            comp: List[Tuple[int, int]] = []
+            while stack:
+                x, y = stack.pop()
+                comp.append((x, y))
+                for dx, dy in offs:
+                    q = (x + dx, y + dy)
+                    if q in ptset and q not in seen:
+                        seen.add(q)
+                        stack.append(q)
+            comps.append(comp)
+        comps.sort(key=len, reverse=True)
+        return comps
 
     def detect(self, img: Image.Image) -> List[Detection]:
         W0, H0 = img.size
@@ -121,24 +166,29 @@ class ColorBlobDetector(DetectorBase):
             pts = self._mask(work, color)
             if len(pts) * 4 < self.min_area * 0.25:
                 continue
-            xs = [p[0] for p in pts]
-            ys = [p[1] for p in pts]
-            bw = max(xs) - min(xs)
-            bh = max(ys) - min(ys)
-            area = bw * bh
-            if area < self.min_area * 0.25:
-                continue
-            fill = (len(pts) * 4) / max(1, area)
-            if fill < 0.25:
-                continue
-            box = (int(min(xs) * kx), int(min(ys) * ky),
-                   int(max(xs) * kx), int(max(ys) * ky))
-            # 长宽比：瓶子偏瘦高，球偏方
-            ar = bh / max(1.0, float(bw))
-            cls = "bottle" if ar > 1.25 else ("ball" if 0.75 < ar < 1.25 else "box")
-            conf = max(0.35, min(0.95, 0.4 + fill * 0.55))
-            out.append(Detection(cls_name=cls, conf=conf, box=box,
-                                 color=color, color_score=0.8))
+            # 关键修复：按连通域出框。旧实现把该颜色所有掩膜点取 min/max，
+            # 两个同色物体会并成一个框，离得远时 fill 门槛还会把两者一起丢掉。
+            for comp in self._components(pts):
+                if len(comp) * 4 < self.min_area * 0.25:
+                    continue
+                xs = [p[0] for p in comp]
+                ys = [p[1] for p in comp]
+                bw = max(xs) - min(xs)
+                bh = max(ys) - min(ys)
+                area = bw * bh
+                if area < self.min_area * 0.25:
+                    continue
+                fill = (len(comp) * 4) / max(1, area)
+                if fill < 0.25:
+                    continue
+                box = (int(min(xs) * kx), int(min(ys) * ky),
+                       int(max(xs) * kx), int(max(ys) * ky))
+                # 长宽比：瓶子偏瘦高，球偏方
+                ar = bh / max(1.0, float(bw))
+                cls = "bottle" if ar > 1.25 else ("ball" if 0.75 < ar < 1.25 else "box")
+                conf = max(0.35, min(0.95, 0.4 + fill * 0.55))
+                out.append(Detection(cls_name=cls, conf=conf, box=box,
+                                     color=color, color_score=0.8))
         out.sort(key=lambda d: d.area, reverse=True)
         return out
 
@@ -160,6 +210,8 @@ class OnnxDetector(DetectorBase):
                                          providers=["CPUExecutionProvider"])
         self.input_name = self.sess.get_inputs()[0].name
         self.classes = list(classes)
+        # classes 是白名单（按名字过滤）；空列表 = 不过滤
+        self._whitelist = {str(c).strip() for c in self.classes if str(c).strip()}
         self.size = input_size
         self.conf_thres = conf_thres
         self.iou_thres = iou_thres
@@ -202,15 +254,30 @@ class OnnxDetector(DetectorBase):
         out = self.sess.run(None, {self.input_name: inp})[0]
         if out.ndim == 3:
             out = out[0]
+        # 布局自适应：YOLOv8 导出是 (4+nc, N)，YOLOv5 是 (N, 5+nc)。
+        if out.ndim == 2 and out.shape[0] < out.shape[1]:
+            out = out.T
+        # (N, 5+nc) 的 YOLOv5 布局第 5 列是 objectness，不能当类别分数（评审第 3 节）
+        has_obj = out.ndim == 2 and out.shape[1] == len(COCO80) + 5
         boxes, scores, cls_ids = [], [], []
         for row in out:
             if row.shape[0] < 5:
                 continue
             cx, cy, w, h = row[:4]
-            cls_scores = row[4:]
+            if has_obj:
+                obj = float(row[4])
+                cls_scores = row[5:]
+                if obj < self.conf_thres:
+                    continue
+            else:
+                obj = 1.0
+                cls_scores = row[4:]
             cid = int(cls_scores.argmax())
-            sc = float(cls_scores[cid])
+            sc = float(cls_scores[cid]) * obj
             if sc < self.conf_thres:
+                continue
+            name = COCO80[cid] if 0 <= cid < len(COCO80) else str(cid)
+            if self._whitelist and name not in self._whitelist:
                 continue
             x1 = (cx - w / 2) / self.size * W
             y1 = (cy - h / 2) / self.size * H
@@ -228,8 +295,10 @@ class OnnxDetector(DetectorBase):
         for i in keep:
             b = boxes[i]
             cid = cls_ids[i]
-            name = self.classes[cid] if cid < len(self.classes) else str(cid)
+            name = COCO80[cid] if 0 <= cid < len(COCO80) else str(cid)
             crop = img.crop((int(b[0]), int(b[1]), int(b[2]), int(b[3]))).resize((8, 8))
+            if crop.size != (8, 8):
+                continue
             px = crop.resize((1, 1)).getpixel((0, 0))
             cname, cscore = classify_color(px)
             res.append(Detection(cls_name=name, conf=float(scores[i]),
@@ -248,4 +317,5 @@ def make_detector(cfg: dict) -> DetectorBase:
                                 float(p.get("iou", 0.45)))
         except Exception:
             pass
-    return ColorBlobDetector(min_area=int(p.get("min_area", 220)))
+    return ColorBlobDetector(min_area=int(p.get("min_area", 220)),
+                             colors=p.get("colors"))

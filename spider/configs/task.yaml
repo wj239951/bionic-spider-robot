@@ -1,0 +1,17 @@
+# 任务状态机参数（评审 P2-2：旧实现 TaskConfig.from_dict 无调用点，参数不可配）
+#
+# 由 run_sim.py 加载并传给 SimWorld(task_cfg=...)。字段与 srobot/control/task.py
+# 的 TaskConfig 一一对应；删除本文件则回退代码内默认值。
+task:
+  seek_dist: 0.60          # 找物停在距目标多远（米）
+  follow_dist: 1.00        # 跟随保持距离（米）
+  search_wz: 0.55          # 找不到目标时的原地搜索角速度（rad/s）
+  search_timeout: 8.0      # 搜索超时（秒），超时回 IDLE
+  clarify_timeout: 4.0     # 语音—视觉确认等待（秒），超时按第一个执行
+  max_vx: 0.085            # 自主前进速度上限（与 gait.yaml 的 max_vx 保持一致，单一真源见下）
+  max_wz: 0.55             # 自主转向角速度上限（rad/s）
+  bearing_gain: 1.8
+  bearing_deadband: 0.10
+  dist_gain: 1.2
+  stop_box_px: 140         # 目标框高超过该值视为“已到”
+  enable_winch: false      # 吐丝垂降默认关闭

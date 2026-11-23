@@ -2,7 +2,7 @@
 
 > 参赛作品《基于视觉识别与语音交互的仿生八足蜘蛛机器人系统》的软件实现。
 > 当前状态：**步态、容错、感知、指令意图、任务状态机、舵机标定、手柄映射全部可运行**，
-> 58 项自动测试全绿；无第三方依赖即可跑完整演示（numpy + Pillow）。
+> 180 项自动测试全绿；无第三方依赖即可跑完整演示（numpy + Pillow）。
 
 ## 30 秒跑起来
 
@@ -10,7 +10,8 @@
 
 ```bat
 run.cmd --selftest       数值自检 + 环境报告（10 秒出结果）
-run.cmd --web            浏览器打开 http://127.0.0.1:8000
+run.cmd --web            浏览器打开 http://127.0.0.1:8000（默认只绑本机）
+run.cmd --web --host 0.0.0.0 --token abc123   局域网/手机访问（建议带 token）
 run.cmd --gif assets\demo.gif            录“拆腿容错”演示
 run.cmd --gif-dual assets\demo_voice.gif 录“语音找物”双画面演示
 ```
@@ -37,6 +38,10 @@ python -m venv .venv
 
 网页控制台里有：等距仿真画面、机器人第一人称画面（带检测框）、WASD 遥控、
 点腿号“拆腿”、指令输入框（文字通道，含一键示例）、急停。
+
+遥测 `/api/state` 新增 `health`（ok/degraded/failed）与 `errors`（最近错误列表）：
+渲染、相机、感知、ASR 任何一环降级都能在网页/接口里看见，不会出现“线程死了页面还正常”。
+默认只监听 `127.0.0.1`；局域网演示用 `--host 0.0.0.0`，并建议加 `--token`（见上）。
 
 ## 已验证的数字
 
@@ -90,7 +95,7 @@ spider/
 │   ├─ calibrate.py          16 路舵机自动标定（支持 --mock）
 │   ├─ gamepad.py            手柄 HTTP 桥接（pygame 读取 → /api/cmd）
 │   └─ remote_detector.py    笔记本远程检测协处理（UDP 回传目标）
-├─ tests/                    58 项自动测试
+├─ tests/                    180 项自动测试
 └─ assets/                   演示 GIF、能力矩阵
 ```
 

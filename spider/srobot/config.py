@@ -9,6 +9,10 @@ import re
 from typing import Any, List, Tuple
 
 
+class ConfigError(Exception):
+    """配置语法/结构错误：宁可启动即失败，也不要带着错配置继续跑。"""
+
+
 def _split_inline(s: str) -> List[str]:
     """按顶层逗号切分（忽略括号内的逗号）。"""
     out, depth, buf = [], 0, []
@@ -121,7 +125,11 @@ def loads(text: str) -> Any:
                 d[key] = None
         return d
 
-    return parse_block(0)
+    data = parse_block(0)
+    if pos < len(lines):
+        _indent, _text = lines[pos]
+        raise ConfigError("缩进/结构异常（未能解析的行）：%r" % (_text,))
+    return data
 
 
 def load(path: str) -> Any:
@@ -129,7 +137,9 @@ def load(path: str) -> Any:
         text = f.read()
     try:
         import yaml  # type: ignore
-
-        return yaml.safe_load(text)
     except Exception:
-        return loads(text)
+        return loads(text)                      # 没有 PyYAML：内置严格解析器
+    try:
+        return yaml.safe_load(text)
+    except yaml.YAMLError as exc:               # 语法错误不再静默回退
+        raise ConfigError("%s: YAML 语法错误：%s" % (path, exc)) from exc

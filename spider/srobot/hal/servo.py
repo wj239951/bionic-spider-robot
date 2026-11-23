@@ -92,6 +92,9 @@ class Pca9685Bus(ServoBus):
         import board  # type: ignore
         import busio  # type: ignore
 
+        # Blinka 只暴露默认 I2C 总线（Pi 上是 i2c-1）。`bus` 记录备查；
+        # 需要非默认总线时请在系统层配置后修改这里的 board 引脚映射。
+        self.bus = int(bus)
         self._i2c = busio.I2C(board.SCL, board.SDA)
         self.pca = PCA9685(self._i2c, address=address)
         self.pca.frequency = freq

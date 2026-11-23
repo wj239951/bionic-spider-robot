@@ -21,8 +21,13 @@ User=pi
 WorkingDirectory=/home/pi/BISAI/spider
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONIOENCODING=utf-8
+# 局域网部署必须带令牌（评审 S3）：不设 token 时 --host 0.0.0.0 等于对同网段
+# 完全开放 /api/cmd（可远程急停/断腿/复位）。部署前务必改成随机串并同步给操作者。
+Environment=SROBOT_WEB_TOKEN=change-me-before-use
 # 静音时也更省电：让 CPU 调度偏保守（可选）
-ExecStart=/home/pi/BISAI/spider/.venv/bin/python run_sim.py --web --speech --port 8000
+# 真机演示需要手机/笔记本从局域网访问 → 显式 --host 0.0.0.0；
+# 令牌来自上面的 SROBOT_WEB_TOKEN，访问 http://<IP>:8000/?token=<串>
+ExecStart=/home/pi/BISAI/spider/.venv/bin/python run_sim.py --web --host 0.0.0.0 --speech --port 8000 --token ${SROBOT_WEB_TOKEN}
 Restart=on-failure
 RestartSec=3
 # 舵机/声卡/I2C 需要这些组权限

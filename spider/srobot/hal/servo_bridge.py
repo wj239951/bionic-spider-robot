@@ -1,0 +1,152 @@
+# -*- coding: utf-8 -*-
+"""舵机下发桥：关节角 → 脉宽 → ServoBus（PCA9685 / Mock）。
+
+评审 P1-11 指出的真机头号缺口：仓库里有 `ServoBus` 和标定文件，但运行期
+没有任何代码把步态算出的 `theta1/theta2` 下发出去。这里补上最后一跳：
+
+    GaitEngine.step() → LegRuntime.joints(theta1, theta2)
+        → 每路标定（servo.yaml：min_us/max_us/center_us/inverted）
+        → bus.set_pulse(channel, us)
+
+约定（可用 servo.yaml 的 `angle_scale` 覆盖）：
+    theta1（水平摆角）→ yaw 通道，中心 0 rad 对应 center_us
+    theta2（俯仰角）  → pitch 通道，中心 0 rad 对应 center_us
+    us = center_us + sign * theta_deg * us_per_deg
+    us_per_deg 默认 500/90 ≈ 5.56（常见 MG90S 的 0.1s/60° 档位在 ±90° 内线性）
+
+无硬件时用 MockServoBus 即可在桌面验证：50 Hz 下发、限位、急停回中。
+"""
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Sequence
+
+DEFAULT_US_PER_DEG = 500.0 / 90.0
+
+
+@dataclass
+class ServoChannel:
+    name: str
+    channel: int
+    min_us: float = 600.0
+    max_us: float = 2400.0
+    center_us: float = 1500.0
+    inverted: bool = False
+    us_per_deg: float = DEFAULT_US_PER_DEG
+
+
+@dataclass
+class ServoCalibration:
+    channels: Dict[str, ServoChannel] = field(default_factory=dict)
+
+    @staticmethod
+    def from_dict(cfg: Optional[Dict]) -> "ServoCalibration":
+        """从 configs/servo.yaml 读取（结构：servo.channels: [{name, channel, ...}]）。"""
+        s = (cfg or {}).get("servo", cfg or {})
+        out = ServoCalibration()
+        for item in s.get("channels", []) or []:
+            try:
+                ch = ServoChannel(
+                    name=str(item["name"]),
+                    channel=int(item["channel"]),
+                    min_us=float(item.get("min_us", 600.0)),
+                    max_us=float(item.get("max_us", 2400.0)),
+                    center_us=float(item.get("center_us", 1500.0)),
+                    inverted=bool(item.get("inverted", False)),
+                    us_per_deg=float(item.get("us_per_deg", DEFAULT_US_PER_DEG)),
+                )
+            except (KeyError, TypeError, ValueError):
+                continue
+            out.channels[ch.name] = ch
+        return out
+
+
+def _angle_to_us(ch: ServoChannel, theta_rad: float) -> float:
+    deg = math.degrees(theta_rad)
+    us = ch.center_us + (-deg if ch.inverted else deg) * ch.us_per_deg
+    return max(ch.min_us, min(ch.max_us, us))
+
+
+class ServoBridge:
+    """把 GaitEngine 的 16 个关节角按 50 Hz 下发到总线。
+
+    安全约束（评审 S2/M3）：
+    * 急停期间**不下发关节角**（否则 center() 之后下一帧就被覆盖）；
+    * `estop_hold_s` 窗口内（默认取 gait.yaml 的 safety.estop_ms=200 ms）保持中位，
+      让“急停→回中”在真机上有可测量的响应时间。
+    """
+
+    def __init__(self, bus, calibration: ServoCalibration, rate: float = 50.0,
+                 estop_hold_ms: float = 200.0):
+        self.bus = bus
+        self.cal = calibration
+        self.rate = float(rate)
+        self.estop_hold = float(estop_hold_ms) / 1000.0
+        self._hold_until = 0.0
+        self.frames = 0
+        self.errors = 0
+        self.last_error = ""
+        self._t = 0.0
+
+    # ------------------------------------------------------------------ 对外
+    def apply(self, eng, dt: float = 0.005) -> None:
+        """每个控制步调用一次；按 rate 抽稀到 50 Hz，避免总线被刷爆。
+
+        `dt` 必须是控制步长（5 ms），调用点漏传会退化成 200 Hz——这是评审 S1 的根因。
+        """
+        if getattr(eng, "estop", False) or time.time() < self._hold_until:
+            return                          # 急停/保持窗口内：保持中位，不再下发关节角
+        self._t += dt
+        if self._t < 1.0 / self.rate:
+            return
+        self._t = 0.0
+        try:
+            for leg in eng.robot.legs:
+                rt = eng.legs.get(leg.id)
+                if rt is None:
+                    continue
+                yaw = self.cal.channels.get("%s_yaw" % leg.id)
+                pitch = self.cal.channels.get("%s_pitch" % leg.id)
+                if yaw is not None:
+                    self.bus.set_pulse(yaw.channel, _angle_to_us(yaw, rt.joints.theta1))
+                if pitch is not None:
+                    self.bus.set_pulse(pitch.channel, _angle_to_us(pitch, rt.joints.theta2))
+            self.frames += 1
+        except Exception as exc:              # 总线异常不能杀死控制回路
+            self.errors += 1
+            self.last_error = str(exc)
+
+    def center(self) -> None:
+        """急停/收腿：所有通道回中位（安全位），并在 estop_hold 窗口内保持。"""
+        self._hold_until = time.time() + self.estop_hold
+        for ch in self.cal.channels.values():
+            try:
+                self.bus.set_pulse(ch.channel, ch.center_us)
+            except Exception as exc:
+                self.errors += 1
+                self.last_error = str(exc)
+
+    def stats(self) -> Dict:
+        return {"frames": self.frames, "errors": self.errors,
+                "rate": self.rate, "channels": len(self.cal.channels),
+                "estop_hold_ms": round(self.estop_hold * 1000.0, 0),
+                "holding": time.time() < self._hold_until,
+                "error": self.last_error}
+
+
+def make_servo_bridge(servo_cfg: Optional[Dict], bus=None):
+    """从 servo.yaml 风格配置造桥；没有总线/标定就返回 None（桌面仿真不接）。"""
+    cfg = servo_cfg or {}
+    s = cfg.get("servo", cfg)
+    if not s.get("enabled", bus is not None):
+        return None
+    cal = ServoCalibration.from_dict(cfg)
+    if not cal.channels:
+        return None
+    if bus is None:
+        from .servo import make_bus
+
+        bus = make_bus(cfg)
+    return ServoBridge(bus, cal, float(s.get("rate", 50.0)))

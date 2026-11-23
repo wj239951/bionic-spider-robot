@@ -15,7 +15,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Dict
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from .sim import SimWorld
 
@@ -126,7 +126,7 @@ LEGS.forEach(id=>{const d=document.createElement("div");d.className="leg";d.data
   d.textContent=id;d.onclick=()=>post({fault:id});legsEl.appendChild(d);});
 document.getElementById("clear").onclick=()=>post({clear_faults:true});
 document.getElementById("estop").onclick=()=>post({estop:true});
-document.getElementById("reset").onclick=()=>post({reset:true,estop:false});
+document.getElementById("reset").onclick=()=>post({reset:true});
 const voiceEl=document.getElementById("voice");
 function sendVoice(t){ if(!t) return; post({voice:t}); document.getElementById("say").textContent="…"; }
 document.getElementById("send").onclick=()=>{sendVoice(voiceEl.value.trim());voiceEl.value="";};
@@ -152,10 +152,15 @@ document.querySelectorAll("[data-k]").forEach(b=>{const k=b.dataset.k;
   b.addEventListener("mouseleave",off);b.addEventListener("touchstart",on);
   b.addEventListener("touchend",off);});
 function retryStream(img){setTimeout(()=>{img.src=img.src.split("?")[0]+"?t="+Date.now();},1200);}
-async function post(body){await fetch("/api/cmd",{method:"POST",headers:{"Content-Type":"application/json"},
+const TOKEN=new URLSearchParams(location.search).get("token")||"";
+function withToken(u){return TOKEN?u+(u.indexOf("?")>=0?"&":"?")+"token="+encodeURIComponent(TOKEN):u;}
+async function post(body){await fetch(withToken("/api/cmd"),{method:"POST",
+  headers:{"Content-Type":"application/json","X-Auth-Token":TOKEN},
   body:JSON.stringify(body)}).catch(()=>{});}
+["stream","streamcam"].forEach(id=>{const el=document.getElementById(id);
+  if(el) el.src=withToken(el.getAttribute("src"));});
 async function tick(){
-  try{const r=await fetch("/api/state");const s=await r.json();
+  try{const r=await fetch(withToken("/api/state"));const s=await r.json();
     document.getElementById("mode").textContent=s.mode==="wave"?"波状（降级）":(s.mode==="protect"?"保护姿态":"交替四足");
     document.getElementById("task").textContent=s.task.mode+(s.task.estop?" · 急停":"");
     document.getElementById("speed").textContent=(s.speed*1000).toFixed(0)+" mm/s";
@@ -182,11 +187,33 @@ tick();
 
 class Handler(BaseHTTPRequestHandler):
     world: SimWorld = None  # type: ignore
+    token: str = ""         # --token 启用后，/api/* 与 MJPEG 都需要正确 token
+    _stream_lock = threading.Lock()
+    active_streams = 0      # 并发 MJPEG 上限（评审 P2-6：避免每客户端无限推流）
 
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):  # 静音访问日志
         pass
+
+    # ---------------------------------------------------------------- 鉴权
+    def _auth_ok(self) -> bool:
+        tok = getattr(self.__class__, "token", "") or ""
+        if not tok:
+            return True
+        if (self.headers.get("X-Auth-Token") or "") == tok:
+            return True
+        query = parse_qs(urlparse(self.path).query).get("token", [""])[0]
+        return query == tok
+
+    def _unauthorized(self) -> None:
+        self._fail(401, "unauthorized")
+
+    def _fail(self, code: int, msg: str) -> None:
+        """错误响应后关闭连接：HTTP/1.1 keep-alive 下未读的请求体会被当成下一请求行
+        （实测 413 后同一连接 GET 变 414）。评审 M4。"""
+        self.close_connection = True
+        self._send(code, json.dumps({"error": msg}, ensure_ascii=False).encode("utf-8"))
 
     def handle_one_request(self):
         """HTTP/1.1 长连接下，浏览器关闭页面会让 readline 抛 ConnectionAbortedError。
@@ -206,6 +233,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
+        if path == "/api/state" or path.startswith("/stream") or path == "/snapshot":
+            if not self._auth_ok():
+                self._unauthorized()
+                return
         if path == "/":
             self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
         elif path == "/api/state":
@@ -228,23 +259,61 @@ class Handler(BaseHTTPRequestHandler):
         if path != "/api/cmd":
             self._send(404, b'{"error":"not found"}')
             return
-        n = int(self.headers.get("Content-Length", "0") or 0)
+        if not self._auth_ok():
+            self._unauthorized()
+            return
+        # 入参校验（评审 P1-11）：坏 Content-Length / 超大 body / 坏 JSON 都返回 400，
+        # 绝不把异常抛进 http.server 的默认栈打印。
+        raw_len = self.headers.get("Content-Length", "0") or "0"
+        try:
+            n = int(raw_len)
+        except (TypeError, ValueError):
+            self._fail(400, "bad content-length")
+            return
+        if n < 0 or n > 65536:
+            self._fail(413, "payload too large")
+            return
         try:
             payload = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
+            if not isinstance(payload, dict):
+                raise ValueError("payload must be object")
         except Exception:
-            payload = {}
-        res = self.world.apply(payload)
-        self._send(200, json.dumps(res).encode("utf-8"))
+            self._fail(400, "bad json")
+            return
+        try:
+            res = self.world.apply(payload)
+        except ValueError as exc:
+            self._fail(400, str(exc))
+            return
+        except Exception as exc:                      # 兜底：不让 handler 栈刷屏
+            self._fail(500, "internal: %s" % exc)
+            return
+        self._send(200, json.dumps(res, ensure_ascii=False).encode("utf-8"))
 
     def _stream(self, hub):
+        cls = self.__class__
+        with cls._stream_lock:
+            if cls.active_streams >= 4:
+                self._send(503, b'{"error":"too many streams"}')
+                return
+            cls.active_streams += 1
+        try:
+            self._stream_loop(hub)
+        finally:
+            with cls._stream_lock:
+                cls.active_streams -= 1
+
+    def _stream_loop(self, hub):
         self.send_response(200)
         self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         seq = -1
         try:
-            while True:
+            while not hub.closed():
                 seq, jpeg = hub.wait(seq, timeout=1.0)
+                if hub.closed():
+                    return
                 if jpeg is None:
                     time.sleep(0.05)
                     continue
@@ -273,15 +342,16 @@ class QuietServer(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
-def serve(world: SimWorld, host="0.0.0.0", port=8000) -> ThreadingHTTPServer:
-    handler = type("BoundHandler", (Handler,), {"world": world})
+def serve(world: SimWorld, host="127.0.0.1", port=8000, token: str = "") -> ThreadingHTTPServer:
+    handler = type("BoundHandler", (Handler,), {"world": world, "token": token or ""})
     httpd = QuietServer((host, port), handler)
     httpd.daemon_threads = True
     return httpd
 
 
-def serve_forever(world: SimWorld, host="0.0.0.0", port=8000) -> None:
-    httpd = serve(world, host, port)
+def serve_forever(world: SimWorld, host="127.0.0.1", port=8000,
+                  token: str = "") -> ThreadingHTTPServer:
+    httpd = serve(world, host, port, token=token)
     t = threading.Thread(target=httpd.serve_forever, daemon=True)
     t.start()
     return httpd

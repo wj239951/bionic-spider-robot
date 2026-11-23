@@ -72,6 +72,7 @@ class TtsBackend:
         self.dropped = 0
         self.played = 0
         self.error = ""
+        self.fallbacks: List["TtsBackend"] = []   # auto 模式下备选后端（运行期降级用）
         self._q: deque = deque(maxlen=self.max_queue)
         self._lock = threading.Lock()
         self._wake = threading.Condition(self._lock)
@@ -135,6 +136,8 @@ class TtsBackend:
     def _speak_one(self, text: str) -> None:
         path = self._synth(text)
         if not path:
+            if self._speak_via_fallback(text):
+                return
             return
         try:
             self.speaker(path)
@@ -144,6 +147,33 @@ class TtsBackend:
                 os.remove(path)
             except OSError:
                 pass
+
+    def _speak_via_fallback(self, text: str) -> bool:
+        """运行期降级：首选后端合成失败时，依次尝试 auto 模式选出的备选后端。
+
+        模块承诺「任何一层报错都自动落到下一层」，旧实现只在构造期挑一次，
+        运行期（如 piper 缺模型、命令失败）会直接哑掉——这里补上真正的降级。
+        """
+        for fb in getattr(self, "fallbacks", []):
+            if fb is self:
+                continue
+            try:
+                path = fb._synth(text)
+            except Exception:
+                continue
+            if not path:
+                continue
+            try:
+                self.speaker(path)
+                self.played += 1
+                self.error = "降级到 %s" % fb.name
+                return True
+            finally:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+        return False
 
     def _synth(self, text: str) -> Optional[str]:
         """子类实现：把文本合成为临时 wav，返回路径；失败返回 None。"""
@@ -230,9 +260,14 @@ class PiperTts(CommandTts):
         cfg = cfg or {}
         model = str(cfg.get("piper_model", "models/piper/zh_CN-huayan-medium.onnx"))
         exe = str(cfg.get("piper_exe", "piper"))
+        self._model = model
         # piper 从 stdin 读文本：piper --model X --output_file Y
         super().__init__(cfg, speaker, runner, exe=exe,
                          template=["--model", model, "--output_file", "{out}"], name="piper")
+
+    def available(self) -> bool:
+        """可用 = exe 在 + 模型文件在；只查 exe 会让“装了 piper 没下模型”被误判为可用。"""
+        return bool(self.exe and shutil.which(self.exe) and os.path.exists(self._model))
 
 
 class EspeakTts(CommandTts):
@@ -335,13 +370,17 @@ def make_tts(cfg: Optional[Dict] = None, speaker: Optional[Callable] = None,
     makers = {"piper": PiperTts, "sherpa": SherpaTts, "edge": EdgeTts,
               "espeak": EspeakTts, "null": NullTts}
     if kind == "auto":
+        made: List[TtsBackend] = []
         for name in ORDER:
             try:
                 t = makers[name](cfg, speaker, runner)
                 if getattr(t, "available", lambda: True)():
-                    return t
+                    made.append(t)
             except Exception:
                 continue
+        if made:
+            made[0].fallbacks = made[1:]     # 运行期失败时依次降级
+            return made[0]
         return NullTts(cfg, speaker, runner)
     if kind in ("command", "cmd"):
         return CommandTts(cfg, speaker, runner)

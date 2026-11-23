@@ -32,7 +32,7 @@ def _clamp(v: float, lo: float = -1.0, hi: float = 1.0) -> float:
 
 
 def _shape(v: float, dead: float = DEAD) -> float:
-    """死区 + 二次曲线：小幅度更细腻，大幅度给满。"""
+    """死区 + 指数曲线（指数 1.6）：小幅度更细腻，大幅度给满。"""
     if abs(v) < dead:
         return 0.0
     s = (abs(v) - dead) / (1.0 - dead)
@@ -63,11 +63,15 @@ class PadState:
 
 def map_state(axes: Sequence[float], buttons: Sequence[int],
               max_vx: float = 0.09, max_vy: float = 0.05, max_wz: float = 0.55,
-              prev_estop: bool = False) -> PadState:
+              prev_estop: bool = False,
+              latched_estop: Optional[bool] = None) -> PadState:
     """axes: [-1,1] 列表；buttons: 0/1 列表。索引按 Xbox 标准布局。
 
     左摇杆 (0=x, 1=y，上推为 -1)、右摇杆 (2=x, 3=y)。
     按键：0=A 1=B 2=X 3=Y（Xbox）；A=急停，B=解除，X=恢复故障腿。
+
+    `latched_estop` 是**机器人侧**的急停锁存状态（优先使用）；没传时退回旧行为
+    `prev_estop`（上一帧 A 键），仅为兼容旧调用，手柄桥必须传真实锁存值。
     """
     ax = list(axes) + [0.0] * 8
     bt = list(buttons) + [0] * 16
@@ -86,7 +90,7 @@ def map_state(axes: Sequence[float], buttons: Sequence[int],
     if bt[0]:
         st.estop = True
         st.vx = st.vy = st.wz = 0.0
-    elif bt[1] and prev_estop:
+    elif bt[1] and (prev_estop if latched_estop is None else latched_estop):
         st.request = "clear_estop"
     elif bt[2]:
         st.request = "clear_faults"

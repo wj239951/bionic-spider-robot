@@ -26,7 +26,7 @@ mic:
 cloud:
   # 云只是"加速档"：任一调用失败/超时/没 key，立刻退回本地链路，机器人不会变傻
   enabled: false
-  api_key: ""                              # 填你的 key；也可以走环境变量（见 README）
+  api_key: ""                              # 填你的 key；也可走环境变量 SROBOT_CLOUD_API_KEY / OPENAI_API_KEY
   # 整句语音识别（OpenAI 兼容 /v1/audio/transcriptions，Whisper 类）
   asr_url: https://api.openai.com/v1/audio/transcriptions
   asr_model: whisper-1

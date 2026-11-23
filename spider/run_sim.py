@@ -157,7 +157,7 @@ def record_gif(path: str, seconds: float, size=(760, 560), fps: float = 12.0):
             eng.step(dt, cmd)
         img = render.render(eng, robot, size=size)
         frames.append(img.convert("P", palette=Image.ADAPTIVE, colors=128))
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     frames[0].save(path, save_all=True, append_images=frames[1:],
                    duration=int(1000 / fps), loop=0, optimize=True)
     print("已生成 %s（%d 帧，%d 秒）" % (path, len(frames), seconds))
@@ -212,17 +212,24 @@ def record_dual_gif(path: str, seconds: float = 12.0, fps: float = 10.0):
                font=f12, fill=(140, 160, 184))
         frames.append(canvas.convert("P", palette=Image.ADAPTIVE, colors=128))
 
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     frames[0].save(path, save_all=True, append_images=frames[1:],
                    duration=int(1000 / fps), loop=0, optimize=True)
     print("已生成 %s（%d 帧，%.0f 秒）" % (path, len(frames), seconds))
 
 
 def main() -> int:
+    from srobot.log import setup
+
+    setup()
     ap = argparse.ArgumentParser(description="八足蜘蛛机器人仿真")
     ap.add_argument("--web", action="store_true", help="启动网页控制台")
     ap.add_argument("--port", type=int, default=8000)
-    ap.add_argument("--host", default="0.0.0.0")
+    # 默认只绑本机：真机接舵机后，同网段任何人都能 POST /api/cmd 是重大风险（评审 P1-10）。
+    ap.add_argument("--host", default="127.0.0.1",
+                    help="监听地址（默认仅本机；局域网演示显式用 --host 0.0.0.0）")
+    ap.add_argument("--token", default=None,
+                    help="可选访问令牌：开启后 /api/* 与 MJPEG 需带 X-Auth-Token 或 ?token=")
     ap.add_argument("--gif", default=None, help="录制演示 GIF 到指定路径")
     ap.add_argument("--gif-dual", default=None, help="录制“仿真+机器人视角”双画面 GIF（语音找物）")
     ap.add_argument("--seconds", type=float, default=13.0)
@@ -239,6 +246,14 @@ def main() -> int:
                     help="启动时不念自己的 IP（默认会念，方便没屏幕时找地址）")
     args = ap.parse_args()
 
+    # 安全提示：对局域网开放且无 token（或仍是部署单元默认占位串）时明确告警
+    if args.web and args.host not in ("127.0.0.1", "localhost", "::1"):
+        if not args.token:
+            print("[安全] --host %s 但未设置 --token：同网段任意主机可控制机器人" % args.host,
+                  flush=True)
+        elif args.token == "change-me-before-use":
+            print("[安全] token 仍是部署单元默认占位串，请改成随机串", flush=True)
+
     if args.selftest:
         return selftest()
     if args.gif_dual:
@@ -249,15 +264,25 @@ def main() -> int:
         return 0
     if args.web:
         from srobot import web
+        from srobot.control.task import TaskConfig
+        from srobot.hal.servo_bridge import make_servo_bridge
+
         robot, cfg = load()
+        task_side = load_side_cfg("task")
+        servo_cfg = load_side_cfg("servo")
+        bridge = None
+        if servo_cfg:
+            bridge = make_servo_bridge(servo_cfg)   # 需 servo.enabled: true；无硬件自动用 MockBus
         world = SimWorld(robot, cfg, remote_port=args.remote_port,
+                         task_cfg=TaskConfig.from_dict(task_side) if task_side else None,
                          perception_cfg=load_side_cfg("perception"),
                          speech_cfg=apply_speech_flag(load_side_cfg("speech"), args.speech),
                          face_cfg=load_side_cfg("face"),
-                         camera_cfg=load_side_cfg("camera"))
+                         camera_cfg=load_side_cfg("camera"),
+                         servo_bridge=bridge)
         world.start()
-        httpd = web.serve_forever(world, args.host, args.port)
-        print("控制台已启动： http://127.0.0.1:%d  （局域网用本机 IP）" % args.port, flush=True)
+        httpd = web.serve_forever(world, args.host, args.port, token=args.token)
+        print("控制台已启动： http://127.0.0.1:%d  （--host 0.0.0.0 时局域网可访问）" % args.port, flush=True)
         if args.remote_port:
             print("感知降级已启用：监听 UDP %d（笔记本端跑 tools/remote_detector.py）" % args.remote_port, flush=True)
         dcfg = load_side_cfg("display")
@@ -294,6 +319,7 @@ def main() -> int:
                 disp.stop()
             world.stop()
             httpd.shutdown()
+            httpd.server_close()      # 释放监听端口（评审 M5；shutdown 不关 socket）
         return 0
     ap.print_help()
     return 0

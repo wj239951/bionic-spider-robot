@@ -4,10 +4,16 @@
 线程模型（与设计方案 3.2 节一致）：
     sim 线程：固定 dt 推进步态 → 定时取相机帧 → 感知 → 状态机 → 再推进
     web 线程：只读遥测、只写指令（加锁），绝不阻塞控制回路
+
+2026-11 并发重构（评审 P0-9/P0-10）：
+    锁只保护共享状态快照；相机取帧 / 感知推理 / 云端 HTTP / 记忆落盘 / JPEG 编码
+    全部移到锁外。旧实现整个 _advance() 持锁做阻塞 I/O，一次云超时（8 s）会连带
+    冻结 /api/state、/api/cmd（含急停）与状态屏回调。
 """
 from __future__ import annotations
 
 import io
+import math
 import threading
 import time
 from dataclasses import dataclass
@@ -20,16 +26,24 @@ from .control.task import Mode, TaskConfig, TaskState
 from .gait import Command, GaitConfig, GaitEngine
 from .hal.camera import CameraParams, SceneObject, SyntheticCamera, UsbCamera, make_camera
 from .legs import Robot
-from .perception import IoUTracker, MonocularRanger, PerceptionPipeline, Target
-from .perception.detector import Detection
-from .perception.router import RemoteTargetSource, TargetRouter
-from .perception.detector import ColorBlobDetector, make_detector
-from .speech.asr import TextAsr, make_asr
-from .cloud.api import make_cloud
 from .memory.people import PeopleMemory
+from .perception import IoUTracker, MonocularRanger, PerceptionPipeline, Target
+from .perception.detector import ColorBlobDetector, Detection, make_detector
 from .perception.face import Face, FaceRecognizer, NullFaceDetector, make_face_detector
+from .perception.router import RemoteTargetSource, TargetRouter
+from .speech.asr import TextAsr, make_asr
 from .speech.mic import make_mic
 from .speech.tts import make_tts  # noqa: F401  (兼容旧路径)
+from .cloud.api import make_cloud
+
+from .log import get_logger
+
+try:  # 舵机桥是可选件：没接真机时传 None 即可
+    from .hal.servo_bridge import ServoBridge  # noqa: F401
+except Exception:  # pragma: no cover - 防御性
+    ServoBridge = None  # type: ignore
+
+_log = get_logger("sim")
 
 
 class FrameHub:
@@ -53,6 +67,9 @@ class FrameHub:
                 self._cond.wait(timeout)
             return self._seq, self._jpeg
 
+    def closed(self) -> bool:
+        return self._closed
+
     def close(self) -> None:
         with self._cond:
             self._closed = True
@@ -68,7 +85,8 @@ class SimWorld:
                  speech_cfg: Optional[Dict] = None,
                  face_cfg: Optional[Dict] = None,
                  face_detector=None,
-                 camera_cfg: Optional[Dict] = None):
+                 camera_cfg: Optional[Dict] = None,
+                 servo_bridge=None):
         self.robot = robot
         self.gcfg = gcfg
         self.size = size
@@ -82,6 +100,15 @@ class SimWorld:
         self._thread: Optional[threading.Thread] = None
         self._frames = 0
         self._t0 = time.time()
+
+        # ---- 健康度与错误（评审 P0-10：死了必须看得出来）----
+        self.health = "ok"              # ok / degraded / failed
+        self.errors: List[str] = []
+        self.render_errors = 0
+        self.camera_misses = 0
+        self.asr_error = ""
+        self.servo = servo_bridge
+        self._last_save = 0.0
 
         # ---- 场景与相机 ----
         self.objects = objects or [
@@ -98,6 +125,9 @@ class SimWorld:
             self.camera = make_camera(cam_cfg, self.objects, self._pose)
         except Exception:
             self.camera = SyntheticCamera(self.cam_params, self.objects, self._pose)
+        requested = str(((cam_cfg or {}).get("camera") or (cam_cfg or {})).get(
+            "source", "synthetic"))
+        self.cam_fallback = str(getattr(self.camera, "name", "")) != requested
         self.frame: Optional[Image.Image] = None
         self.targets: List[Target] = []
 
@@ -106,7 +136,8 @@ class SimWorld:
         self.pipeline = PerceptionPipeline(
             detector=self.detector,
             tracker=IoUTracker(),
-            ranger=MonocularRanger(self.cam_params.fy, img_h=self.cam_params.height),
+            ranger=MonocularRanger(self.cam_params.fy, img_h=self.cam_params.height,
+                                   fx=self.cam_params.fx),
             cx=self.cam_params.cx,
         )
         self.remote: Optional[RemoteTargetSource] = None
@@ -115,7 +146,12 @@ class SimWorld:
                 self.remote = RemoteTargetSource(int(remote_port))
             except OSError:
                 self.remote = None
-        self.router = TargetRouter(lambda f: self.pipeline.process(f), remote=self.remote)
+        # ONNX 后端时把 pipeline 作为 level-2 通道上报，否则遥测永远显示“本地颜色”
+        onnx_fn = None
+        if self.detector.__class__.__name__ == "OnnxDetector":
+            onnx_fn = lambda f: self.pipeline.process(f)  # noqa: E731
+        self.router = TargetRouter(lambda f: self.pipeline.process(f),
+                                   remote=self.remote, onnx_fn=onnx_fn)
         self._dets = []
 
         # ---- 语音与任务 ----
@@ -148,91 +184,151 @@ class SimWorld:
         self._last_person = None
         self.task = TaskState(task_cfg or TaskConfig(), self.pipeline)
         self.last_reply = ""
+        # 急停保持时间来自 gait.yaml 的 safety.estop_ms（评审 M3：让该配置真正生效）
+        if self.servo is not None and hasattr(self.servo, "estop_hold"):
+            try:
+                self.servo.estop_hold = float(self.gcfg.safety_estop_ms) / 1000.0
+            except Exception:
+                pass
 
-    # ---------------------------------------------------------------- 内部
+    # ---------------------------------------------------------------- 工具
+    def _note_error(self, where: str, exc) -> None:
+        msg = "%s: %s" % (where, exc)
+        with self.lock:                      # 与 Web 线程读遥测互斥（评审第 3 节）
+            self.errors.append(msg)
+            del self.errors[:-20]
+            if self.health == "ok":
+                self.health = "degraded"
+        _log.warning("%s", msg)
+
+    def _set_estop(self, on: bool) -> None:
+        """急停单一入口：task / eng / 舵机三者同步（评审 P1-1 的单一真源）。
+
+        内部加锁：既可能从 Web 线程（apply）进入，也可能从 sim 线程（安全联锁）进入。
+        RLock 可重入，apply() 已在锁内时不会死锁。
+        """
+        with self.lock:
+            self.task.set_estop(bool(on))
+            self.eng.set_estop(bool(on))
+            if self.servo is not None and on:
+                try:
+                    self.servo.center()
+                except Exception as exc:  # 舵机收腿失败不应影响急停本身
+                    self._note_error("servo_estop", exc)
+
     def _pose(self):
         return (self.eng.body[0], self.eng.body[1], self.eng.body[2])
 
+    # ---------------------------------------------------------------- 感知
+    def _read_frame(self):
+        """统一取帧：任何相机异常/空帧都退回上一帧，绝不杀主循环。"""
+        try:
+            img = self.camera.read()
+        except Exception as exc:
+            self._note_error("camera.read", exc)
+            return self.frame
+        if img is None:
+            self.camera_misses += 1
+            return self.frame
+        return img
+
     def _perceive(self) -> None:
-        self.frame = self.camera.render()
-        self.targets = self.router.get(self.frame)
+        frame = self._read_frame()
+        if frame is None:
+            return
+        try:
+            targets = self.router.get(frame)
+        except Exception as exc:
+            self._note_error("router", exc)
+            targets = []
         if self.router.level == 3:
-            self._dets = list(self.pipeline.last_dets)
+            dets = list(self.pipeline.last_dets)
         else:
             # 远程/ONNX 目标直接画框，字段对齐 Detection
-            self._dets = [Detection(t.cls_name, t.conf, t.box, t.color) for t in self.targets]
-        self._perceive_faces()
+            dets = [Detection(t.cls_name, t.conf, t.box, t.color) for t in targets]
+        faces = self._face_pass(frame)
+        with self.lock:
+            self.frame = frame
+            self.targets = targets
+            self._dets = dets
+            self.faces = faces
+        try:
+            self.hub_cam.publish(self._jpeg(self._cam_view(frame, dets)))
+        except Exception as exc:
+            self._note_error("cam_publish", exc)
 
-    def _face_frame(self):
+    def _face_frame(self, base_frame):
         """人脸用的画面：配了 camera_index 就开第二颗相机，否则用主画面。
 
-        打不开/读失败都自动退回主画面——不能因为多接一颗相机把功能弄没了。
+        2026-11 修复（P0-7）：整个函数（含 CSI read）包在 try 里，读失败退回主画面。
         """
-        idx = self._face_cap_idx
-        if idx is None and not self._face_cam_src:
-            return self.frame
-        # CSI 路线：用 picamera2 单独开一颗（不能走 cv2）
-        if self._face_cam_src == "csi":
-            if self._face_cam is None:
-                try:
+        try:
+            idx = self._face_cap_idx
+            if idx is None and not self._face_cam_src:
+                return base_frame
+            # CSI 路线：用 picamera2 单独开一颗（不能走 cv2）
+            if self._face_cam_src == "csi":
+                if self._face_cam is None:
                     from .hal.camera import CameraParams, CsiCamera
 
                     self._face_cam = CsiCamera(CameraParams(), int(idx or 1),
                                                af=bool(self.face_cfg.get("af", True)))
-                except Exception:
-                    self._face_cam_src = ""       # 永久退回主画面
-                    return self.frame
-            return self._face_cam.read()
-        try:
+                return self._face_cam.read()
             import cv2  # type: ignore
 
             if self._face_cap is None:
                 cap = cv2.VideoCapture(int(idx))
                 if not cap.isOpened():
                     self._face_cap_idx = None      # 永久退回，别每帧重试
-                    return self.frame
+                    return base_frame
                 self._face_cap = cap
             ok, frame = self._face_cap.read()
-            return frame if ok else self.frame
-        except Exception:
-            self._face_cap_idx = None
-            return self.frame
+            return frame if ok else base_frame
+        except Exception as exc:
+            self._note_error("face_frame", exc)
+            self._face_cam = None
+            self._face_cam_src = ""                # 永久退回主画面
+            return base_frame
 
-    def _perceive_faces(self) -> None:
-        """人脸检测限频（默认 1 Hz）：比找物慢没关系，认得人就够。
-
-        任何异常都吞掉——人脸是加分项，不能因为它把主循环带崩。
-        """
-        if isinstance(self.face_det, NullFaceDetector) or self.frame is None:
-            self.faces = []
-            return
+    def _face_pass(self, frame) -> List[Face]:
+        """人脸检测限频（默认 1 Hz），任何异常都吞掉——人脸是加分项，不能带崩主循环。"""
+        if isinstance(self.face_det, NullFaceDetector) or frame is None:
+            return []
         now = time.time()
         interval = float(self.face_cfg.get("interval", 1.0))
         if now - self._face_t < interval:
-            return
+            return self.faces
         self._face_t = now
-        src = self._face_frame()
+        src = self._face_frame(frame)
         if src is None:
-            self.faces = []
-            return
+            return []
         try:
             import numpy as np  # type: ignore
 
             if hasattr(src, "convert"):                       # PIL（主画面）
-                frame = np.array(src.convert("RGB"))[:, :, ::-1]
+                arr = np.array(src.convert("RGB"))[:, :, ::-1]
             else:                                            # 第二颗相机给的是 BGR
-                frame = src
-            faces = self.face_det.detect(frame) or []
+                arr = src
+            faces = self.face_det.detect(arr) or []
             if self.recognizer is not None and faces:
-                faces = self.recognizer.annotate(frame, faces)
+                faces = self.recognizer.annotate(arr, faces)
             self._remember(faces)
-            self.faces = faces
             self._maybe_greet(faces)
-        except Exception:
-            self.faces = []
+            return faces
+        except Exception as exc:
+            self._note_error("faces", exc)
+            return []
+
+    # 兼容旧调用名
+    def _perceive_faces(self) -> None:
+        self.faces = self._face_pass(self.frame)
 
     def _remember(self, faces: List[Face]) -> None:
-        """把这次看到的每张带特征的脸交给记忆库：见过的更新，没见过的建档。"""
+        """把这次看到的每张带特征的脸交给记忆库：见过的更新，没见过的建档。
+
+        落盘改为「脏标记 + 10 s 节流」：旧实现每秒整份 JSON 落盘一次，
+        树莓派上等于持续写 SD 卡（评审 P1-1 附带项）。
+        """
         if self.memory is None:
             return
         try:
@@ -244,7 +340,10 @@ class SimWorld:
                 f.dist = sim
                 self._last_person = (person, is_new)
             if any(f.emb for f in faces):
-                self.memory.save()
+                now = time.time()
+                if now - self._last_save >= 10.0:
+                    self._last_save = now
+                    self.memory.save()
         except Exception as exc:
             if self.memory is not None:
                 self.memory.error = "记忆写入失败: %s" % exc
@@ -266,38 +365,50 @@ class SimWorld:
             self.tts.say("你好%s，我是小蜘蛛" % (" " + who if who else ""))
 
     # ---------------------------------------------------------------- 指令
+    @staticmethod
+    def _finite(value, name: str) -> float:
+        """控制指令必须是有限值：nan/inf/字符串直接拒绝（评审 P1-11）。"""
+        x = float(value)
+        if not math.isfinite(x):
+            raise ValueError("%s 非法（非有限值）：%r" % (name, value))
+        return max(-1.0, min(1.0, x))
+
     def apply(self, payload: Dict) -> Dict:
         with self.lock:
             if "vx" in payload:
-                self.joy.vx = float(payload["vx"])
+                self.joy.vx = self._finite(payload["vx"], "vx")
             if "vy" in payload:
-                self.joy.vy = float(payload["vy"])
+                self.joy.vy = self._finite(payload["vy"], "vy")
             if "wz" in payload:
-                self.joy.wz = float(payload["wz"])
+                self.joy.wz = self._finite(payload["wz"], "wz")
             if payload.get("joy_stop"):
                 self.joy = Command()
             if payload.get("estop") is True:
-                self.task.set_estop(True)
-                self.eng.set_estop(True)
+                self._set_estop(True)
                 self.joy = Command()
             elif payload.get("estop") is False:
-                self.task.set_estop(False)
-                self.eng.set_estop(False)
+                self._set_estop(False)
             if "fault" in payload and payload["fault"]:
                 lid = str(payload["fault"])
+                if lid not in self.robot.leg_ids:
+                    raise ValueError("未知腿 ID: %r" % (lid,))
                 cur = self.eng.mask.get(lid, True)
                 self.eng.set_fault(lid, cur)
             if payload.get("clear_faults"):
                 self.eng.clear_faults()
             if payload.get("reset") is True:
+                # 复位不解除急停：旧实现重建引擎时丢了急停状态，等于静默解急停
+                estop = bool(self.eng.estop or self.task.estop)
                 self.eng = GaitEngine(self.robot, self.gcfg)
                 self.task = TaskState(self.task.cfg, self.pipeline)
                 self.joy = Command()
+                if estop:
+                    self._set_estop(True)
             if "voice" in payload:
                 text = str(payload["voice"]).strip()
                 if text:
                     self.asr.push(text)
-            return {"ok": True, "estop": self.eng.estop}
+            return {"ok": True, "estop": self.eng.estop, "health": self.health}
 
     def state(self) -> Dict:
         with self.lock:
@@ -308,20 +419,29 @@ class SimWorld:
             tel["targets"] = [t.as_dict() for t in self.targets]
             tel["reply"] = self.last_reply
             tel["cam"] = {"source": self.camera.name, "w": self.cam_params.width,
-                          "h": self.cam_params.height}
+                          "h": self.cam_params.height,
+                          "fallback": bool(self.cam_fallback),
+                          "misses": self.camera_misses}
             tel["perception"] = self.router.telemetry()
             tel["faces"] = [f.as_dict() for f in self.faces]
             tel["face"] = {"detector": self.face_det.name,
                            "recognizer": self.recognizer.stats() if self.recognizer else None,
                            "memory": self.memory.stats() if self.memory is not None else None}
             tel["speech"] = {"asr": self.asr.name,
+                             "asr_error": self.asr_error,
                              "tts": self.tts.stats(),
                              "mic": self.mic.stats() if self.mic is not None else None,
                              "cloud": self.cloud.stats()}
+            tel["health"] = self.health
+            tel["errors"] = list(self.errors[-5:])
+            tel["servo"] = self.servo.stats() if self.servo is not None else None
             return tel
 
     # ---------------------------------------------------------------- 主循环
     def start(self) -> None:
+        """启动 sim 线程（幂等：重复调用不会建出第二条控制回路）。"""
+        if self.running or (self._thread is not None and self._thread.is_alive()):
+            return
         if self.mic is not None:
             if not self.mic.start():
                 print("[语音] 采集环未启动：%s（整机照常运行，走文字通道）"
@@ -329,14 +449,35 @@ class SimWorld:
             else:
                 print("[语音] 麦克风已接入：%s @ %d Hz，ASR=%s"
                       % (self.mic.device, self.mic.rate, self.asr.name), flush=True)
+        # 2026-11 修复（P0-3）：无论采集环是否起来都初始化 ASR 后端；
+        # 旧实现全仓库从不调用 asr.start()，sherpa 语音识别恒为空。
+        try:
+            self.asr.start()
+        except Exception as exc:
+            self.asr_error = str(exc)
+            self._note_error("asr.start", exc)
+            print("[语音] ASR 启动失败，退回文字通道：%s" % exc, flush=True)
+        self._t0 = time.time()
+        self._frames = 0
         self.running = True
         self._thread = threading.Thread(target=self._loop, name="sim", daemon=True)
         self._thread.start()
 
     def stop(self) -> None:
+        """停止并释放线程/相机/远程/UDP/TTS/推流（旧实现只置标志位）。"""
         self.running = False
-        if self.mic is not None:
-            self.mic.stop()
+        for fn in ("stop",):
+            for obj in (self.mic, self.tts):
+                if obj is not None and hasattr(obj, fn):
+                    try:
+                        getattr(obj, fn)()
+                    except Exception:
+                        pass
+        if hasattr(self.asr, "stop"):
+            try:
+                self.asr.stop()
+            except Exception:
+                pass
         if self._face_cam is not None:
             try:
                 self._face_cam.close()
@@ -349,41 +490,52 @@ class SimWorld:
             except Exception:
                 pass
             self._face_cap = None
+        if self.remote is not None:
+            try:
+                self.remote.close()
+            except Exception:
+                pass
+            self.remote = None
+        try:
+            self.camera.close()
+        except Exception:
+            pass
         self.hub.close()
         self.hub_cam.close()
+        th = self._thread
+        self._thread = None
+        if th is not None and th.is_alive():
+            th.join(timeout=2.0)
 
     def _advance(self, elapsed: float) -> None:
-        """推进一个时间片：语音 → 感知（限频）→ 任务 → 步态。"""
+        """推进一个时间片：语音 → 感知（限频）→ 任务 → 步态。
+
+        锁只保护共享状态；相机/推理/云 HTTP/落盘/JPEG 在锁外。
+        """
         dt = 0.005
+        # ---- 语音：规则优先，云端兜底（云调用在锁外）----
+        text = self.asr.poll()
+        if text:
+            from .speech.intent import COLORS, TARGETS, IntentParser, from_cloud
+
+            it = IntentParser().parse(text)
+            if it.action == "unknown" and self.cloud.llm_ready():
+                obj = self.cloud.parse_intent(
+                    text, vocab={"target": list(TARGETS), "color": list(COLORS)})
+                if obj:
+                    it = from_cloud(text, obj)
+            with self.lock:
+                self.task.on_intent(it)
+
+        # ---- 感知（限频，锁外）----
+        self._perceive_acc = getattr(self, "_perceive_acc", 0.0) + elapsed
+        if self._perceive_acc >= 0.12:
+            self._perceive_acc = 0.0
+            self._perceive()
+
+        # ---- 任务 + 步态（锁内，只做短时计算）----
         with self.lock:
             self._acc = getattr(self, "_acc", 0.0) + elapsed
-            self._perceive_acc = getattr(self, "_perceive_acc", 0.0) + elapsed
-
-            text = self.asr.poll()
-            if text:
-                from .speech.intent import IntentParser, from_cloud
-
-                # 先走规则解析（零延迟、离线可用）；规则认不出再问大模型。
-                # 云端失败时 from_cloud 不会被调用，行为与以前完全一致。
-                it = IntentParser().parse(text)
-                if it.action == "unknown" and self.cloud.llm_ready():
-                    obj = self.cloud.parse_intent(text)
-                    if obj:
-                        it = from_cloud(text, obj)
-                reply = self.task.on_intent(it)
-                # 去重：状态机也会把同一句推进 task.speech，下面那段还会再念一次。
-                # 两条路共用一个 _last_spoken 标记，保证一句话只说一遍。
-                if reply and reply != getattr(self, "_last_spoken", None):
-                    self._last_spoken = reply
-                    self.last_reply = reply
-                    self.tts.say(reply)
-
-            if self._perceive_acc >= 0.12:
-                self._perceive_acc = 0.0
-                self._perceive()
-                if self.frame is not None:
-                    self.hub_cam.publish(self._jpeg(self._cam_view()))
-
             n = 0
             while self._acc >= dt and n < 40:
                 cmd = self.task.step(dt, self.joy, self.targets)
@@ -392,33 +544,79 @@ class SimWorld:
                 self.eng.step(dt, cmd)
                 self._acc -= dt
                 n += 1
+            new_speech = self.task.pop_new_speech()
+            safety = self.eng.safety_check()
+        # 舵机总线 I2C 写入也在锁外（评审第 3 节自查补充）：按本时间片推进的仿真步数
+        # 一次性交给舵机桥抽稀，既保 50 Hz 又不把总线 I/O 塞进 Web 线程等待的临界区。
+        if self.servo is not None:
+            try:
+                self.servo.apply(self.eng, dt * n)
+            except Exception as exc:
+                self._note_error("servo", exc)
 
-            # 状态机自己也会说话（“找到了”“没找到”），同步到遥测与 TTS
-            if self.task.speech and self.task.speech[-1] != getattr(self, "_last_spoken", None):
-                self._last_spoken = self.task.speech[-1]
-                self.last_reply = self._last_spoken
-                self.tts.say(self._last_spoken)
+        # ---- 安全联锁 / 语音回执（锁外）----
+        if safety == "tilt":
+            self._set_estop(True)
+            self._note_error("safety", "tilt %.1f° 超过上限，已急停" % self.eng.tilt_deg)
+        elif safety == "margin_low" and self.health == "ok":
+            with self.lock:
+                self.health = "degraded"
+        for line in new_speech:
+            if line:
+                self.last_reply = line
+                self.tts.say(line)
 
     def _loop(self) -> None:
         last = time.time()
         frame_dt = 1.0 / self.fps
         shot = 0.0
-        while self.running:
-            now = time.time()
-            elapsed = min(now - last, 0.1)
-            last = now
-            self._advance(elapsed)
-            shot += elapsed
-            if shot >= frame_dt:
-                shot = 0.0
-                with self.lock:
-                    img = render.render(self.eng, self.robot, size=self.size)
-                self.hub.publish(self._jpeg(img))
-                self._frames += 1
-            else:
-                time.sleep(0.002)
-        self._t0 = time.time()
-        self._frames = 0
+        try:
+            while self.running:
+                now = time.time()
+                elapsed = now - last
+                last = now
+                if elapsed > 0.5:              # 长时间卡顿：跳帧，而不是补几百步
+                    elapsed = 0.0
+                    self._acc = 0.0
+                try:
+                    self._advance(elapsed)
+                except Exception as exc:          # 异常不许杀死控制回路
+                    self._note_error("advance", exc)
+                shot += elapsed
+                if shot >= frame_dt:
+                    shot = 0.0
+                    # 渲染移出锁（评审第 3 节）：eng 只有 sim 线程写，渲染只读；
+                    # 锁只保护 Web 线程读取的共享字段，5 ms 渲染不再阻塞 /api/state。
+                    try:
+                        img = render.render(self.eng, self.robot, size=self.size)
+                        self.render_errors = 0
+                    except Exception as exc:
+                        self.render_errors += 1
+                        self._note_error("render", exc)
+                        img = self._render_error_image()
+                    try:
+                        self.hub.publish(self._jpeg(img))
+                        self._frames += 1
+                    except Exception as exc:
+                        self._note_error("publish", exc)
+                else:
+                    time.sleep(0.002)
+        except Exception as exc:                  # 兜底：线程异常要留痕
+            self._note_error("loop", exc)
+            self.health = "failed"
+        finally:
+            self.running = False
+
+    def _render_error_image(self) -> Image.Image:
+        img = Image.new("RGB", self.size, (16, 22, 34))
+        try:
+            from PIL import ImageDraw
+
+            ImageDraw.Draw(img).text((20, 20), "RENDER ERROR (see /api/state)",
+                                     fill=(230, 120, 90))
+        except Exception:
+            pass
+        return img
 
     # ---------------------------------------------------------------- 画面
     @staticmethod
@@ -427,7 +625,9 @@ class SimWorld:
         img.save(buf, format="JPEG", quality=quality)
         return buf.getvalue()
 
-    def _cam_view(self) -> Image.Image:
-        img = (self.frame or Image.new("RGB", (self.cam_params.width, self.cam_params.height))).copy()
-        img = render.overlay_detections(img, self._dets)
-        return img
+    def _cam_view(self, frame=None, dets=None) -> Image.Image:
+        base = frame if frame is not None else self.frame
+        if base is None:
+            base = Image.new("RGB", (self.cam_params.width, self.cam_params.height))
+        img = base.copy()
+        return render.overlay_detections(img, dets if dets is not None else self._dets)
