@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -26,6 +27,9 @@ from typing import Callable, Dict, List, Optional
 DEFAULT_PLAY = ("aplay", "-q")          # 树莓派（alsa-utils）
 ALT_PLAY = ("paplay",)                   # pulseaudio
 ALT_PLAY2 = ("ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet")
+
+# 首句优先的切点：只取第一个停顿，不递归切碎
+_CLAUSE_CUT = re.compile(r"[，,；;。！？!?]")
 
 
 # ---------------------------------------------------------------- 播放器
@@ -66,6 +70,13 @@ class TtsBackend:
         self.cfg = cfg
         self.speak = bool(cfg.get("speak", True))
         self.max_queue = max(1, int(cfg.get("max_queue", 2)))
+        # 首句优先（默认关）：长句在第一个逗号处切一刀，前半句先合成先播，
+        # 缩短“说完到听到回应”的空档。关掉即回到整句合并。
+        self.split_clauses = bool(cfg.get("split_clauses", False))
+        try:
+            self.split_min_chars = max(4, int(cfg.get("split_min_chars", 12)))
+        except (TypeError, ValueError):
+            self.split_min_chars = 12
         self.speaker = speaker or default_speaker(cfg.get("play_cmd"))
         self.runner = runner
         self.history: List[str] = []
@@ -85,6 +96,23 @@ class TtsBackend:
         text = (text or "").strip()
         if not text:
             return
+        for part in self._clauses(text):
+            self._enqueue(part)
+
+    def _clauses(self, text: str) -> List[str]:
+        """把长句切成“首句 + 后续”（只切一刀）；关闭时原样返回。"""
+        if not self.split_clauses or len(text) < self.split_min_chars:
+            return [text]
+        m = _CLAUSE_CUT.search(text)
+        if not m:
+            return [text]
+        head = text[:m.end()].strip()
+        tail = text[m.end():].strip()
+        if len(head) < 4 or len(tail) < 2:
+            return [text]
+        return [head, tail]
+
+    def _enqueue(self, text: str) -> None:
         with self._lock:
             if len(self._q) == self.max_queue:
                 self.dropped += 1

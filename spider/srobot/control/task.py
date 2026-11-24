@@ -247,6 +247,55 @@ class TaskState:
             return "右边那个"
         return "中间那个"
 
+    # ---------------------------------------------------------------- Plan
+    def set_speed_gear(self, level: str) -> float:
+        """plan 的 speed 步骤：只调速度系数，不动当前任务模式。"""
+        gear = {"slow": 0.6, "normal": 1.0, "fast": 1.4}.get(str(level))
+        if gear is not None:
+            self.speed_gear = float(gear)
+            self.say("速度 %.1fx" % self.speed_gear)
+        return self.speed_gear
+
+    def stand(self) -> None:
+        """最小站起语义：项目没有独立 STAND 模式，回到 IDLE 并清掉目标。"""
+        self.winch.stop()
+        self._enter(Mode.IDLE)
+        self.target = None
+        self.say("站好")
+
+    def apply_plan_step(self, step: Dict) -> bool:
+        """执行 plan 中非计时步骤（move/turn/estop 由 PlanRunner 处理）。
+
+        返回 True 表示已受理；False 表示该步骤不能由状态机执行，
+        上层必须整份丢弃计划，而不是跳过继续跑。
+        """
+        op = str((step or {}).get("op") or "")
+        if op == "stop":
+            self.on_intent(Intent(action="stop", raw="plan:stop"))
+            return True
+        if op == "sit":
+            self.on_intent(Intent(action="sit", raw="plan:sit"))
+            return True
+        if op == "seek":
+            self.on_intent(Intent(action="seek", raw="plan:seek",
+                                  target=str(step.get("target") or ""),
+                                  color=str(step.get("color") or ""),
+                                  confidence=1.0))
+            return True
+        if op == "follow":
+            self.on_intent(Intent(action="follow", raw="plan:follow"))
+            return True
+        if op == "return":
+            self.on_intent(Intent(action="return", raw="plan:return"))
+            return True
+        if op == "speed":
+            self.set_speed_gear(str(step.get("level") or "normal"))
+            return True
+        if op == "stand":
+            self.stand()
+            return True
+        return False
+
     # ---------------------------------------------------------------- 安全
     def set_estop(self, on: bool) -> None:
         """急停单一语义：置位时清掉待执行指令；解除时无条件回 IDLE 并清 target。"""

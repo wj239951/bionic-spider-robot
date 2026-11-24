@@ -73,6 +73,24 @@ def apply_speech_flag(cfg: dict, force) -> dict:
     return cfg
 
 
+def apply_plan_flag(cfg: dict, mode, backend) -> dict:
+    """--plan-mode / --plan-backend 覆盖 plan.yaml。
+
+    `--plan-mode off` 同时把 enabled 置 false，等价于一键回滚到纯规则；
+    设为 shadow/enforce 则显式启用（配置文件默认仍为 enabled: false）。
+    """
+    cfg = dict(cfg or {})
+    plan = dict(cfg.get("plan") or {})
+    if mode is not None:
+        plan["mode"] = str(mode)
+        plan["enabled"] = str(mode) != "off"
+    if backend is not None:
+        plan["backend"] = str(backend)
+    if plan:
+        cfg["plan"] = plan
+    return cfg
+
+
 def env_report() -> None:
     """打印运行时环境与各可选后端的启用状态，方便排查“为什么没走真模型”。"""
     import platform
@@ -268,6 +286,10 @@ def main() -> int:
                     help="强制启用麦克风采集（覆盖 configs/speech.yaml 里的 mic.enabled）")
     ap.add_argument("--no-speech", dest="speech", action="store_false",
                     help="强制关闭麦克风，只走网页文字通道")
+    ap.add_argument("--plan-mode", choices=("off", "shadow", "enforce"), default=None,
+                    help="离线 NL→Plan：off=纯规则，shadow=只记录不执行，enforce=执行")
+    ap.add_argument("--plan-backend", choices=("transformers", "llama_server"), default=None,
+                    help="模型后端：开发机 transformers，Pi 用 llama_server")
     ap.add_argument("--display", action="store_true", default=None,
                     help="启用 I2C 状态屏（0.96 英寸 SSD1306）")
     ap.add_argument("--quiet-ip", action="store_true",
@@ -298,6 +320,7 @@ def main() -> int:
         robot, cfg = load()
         task_side = load_side_cfg("task")
         servo_cfg = load_side_cfg("servo")
+        plan_side = apply_plan_flag(load_side_cfg("plan"), args.plan_mode, args.plan_backend)
         bridge = None
         if servo_cfg:
             try:
@@ -311,8 +334,14 @@ def main() -> int:
                          speech_cfg=apply_speech_flag(load_side_cfg("speech"), args.speech),
                          face_cfg=load_side_cfg("face"),
                          camera_cfg=load_side_cfg("camera"),
-                         servo_bridge=bridge)
+                         servo_bridge=bridge,
+                         plan_cfg=plan_side)
         world.start()
+        if world.plan_router.cfg.active:
+            print("[计划] 已启用：mode=%s backend=%s（模型异步，不占 SimWorld.lock）"
+                  % (world.plan_router.cfg.mode, world.plan_router.cfg.backend), flush=True)
+        else:
+            print("[计划] 未启用：纯规则模式（plan.enabled=false 或 --plan-mode off）", flush=True)
         httpd = web.serve_forever(world, args.host, args.port, token=args.token)
         print("控制台已启动： http://127.0.0.1:%d  （--host 0.0.0.0 时局域网可访问）" % args.port, flush=True)
         if args.remote_port:

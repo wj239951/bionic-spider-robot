@@ -74,6 +74,7 @@ input[type=text]{flex:1;background:#0e1626;border:1px solid var(--line);border-r
     <div class="card">
       <div class="row"><span class="k">步态模式</span><span class="v" id="mode">—</span></div>
       <div class="row"><span class="k">任务状态</span><span class="v" id="task">—</span></div>
+      <div class="row"><span class="k">解析来源</span><span class="v" id="source">—</span></div>
       <div class="row"><span class="k">速度</span><span class="v" id="speed">—</span></div>
       <div class="row"><span class="k">支撑裕度</span><span class="v" id="margin">—</span></div>
       <div class="row"><span class="k">识别目标</span><span class="v" id="targets">—</span></div>
@@ -163,6 +164,20 @@ async function tick(){
   try{const r=await fetch(withToken("/api/state"));const s=await r.json();
     document.getElementById("mode").textContent=s.mode==="wave"?"波状（降级）":(s.mode==="protect"?"保护姿态":"交替四足");
     document.getElementById("task").textContent=s.task.mode+(s.task.estop?" · 急停":"");
+    if(s.plan){
+      const src={rule:"规则",model:"模型",model_shadow:"模型（影子）",cloud:"云端",cache:"缓存",
+                 clarify:"澄清",reject:"拒绝",safety:"安全旁路",model_pending:"模型推理中…"}[s.plan.last_source]||"—";
+      const el=document.getElementById("source");
+      // 进度/首动作耗时/缓存规模：直接看遥测，不用开调试日志
+      const rn=s.plan.runner||{};
+      const bits=[src];
+      if(s.plan.active&&s.plan.mode) bits.push(s.plan.mode);
+      if(rn.active&&rn.progress) bits.push(rn.progress);
+      if(s.plan.last_tfa_ms) bits.push("首动作 "+(s.plan.last_tfa_ms/1000).toFixed(2)+"s");
+      if(s.plan.cache_size) bits.push("缓存 "+s.plan.cache_size);
+      el.textContent=bits.join(" · ");
+      el.style.color=src==="模型"?"#4ade80":(src==="缓存"?"#7dd3fc":(src.indexOf("影子")>=0?"#f5b842":"#d6e2f0"));
+    }
     document.getElementById("speed").textContent=(s.speed*1000).toFixed(0)+" mm/s";
     const m=document.getElementById("margin");
     m.textContent=s.margin_mm.toFixed(1)+" mm";

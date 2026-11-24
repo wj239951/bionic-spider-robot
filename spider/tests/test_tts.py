@@ -160,6 +160,28 @@ def test_stats_shape_for_telemetry():
         assert k in st
 
 
+# ---------------------------------------------------------------- 首句优先
+def test_split_clauses_off_keeps_one_sentence():
+    """默认（不配 split_clauses）保持整句，不影响现有调用方。"""
+    tts = NullTts({"split_min_chars": 4})
+    tts.say("第一句话在这里，第二句话在后面")
+    assert tts.history == ["第一句话在这里，第二句话在后面"]
+
+
+def test_split_clauses_speaks_first_clause_first():
+    """开启后长句切成两段入队：前半句先合成先播，缩短开口等待。"""
+    tts = NullTts({"split_clauses": True, "split_min_chars": 4})
+    tts.say("第一句话在这里，第二句话在后面")
+    assert tts.history == ["第一句话在这里，", "第二句话在后面"]
+    assert tts.last() == "第二句话在后面"
+
+
+def test_split_clauses_keeps_short_text_intact():
+    tts = NullTts({"split_clauses": True, "split_min_chars": 12})
+    tts.say("好的，我去")
+    assert tts.history == ["好的，我去"]
+
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in sorted(globals().items()):

@@ -494,19 +494,35 @@ def _servo_setup():
 
 
 def test_servo_50hz_through_simworld_call_site():
-    """S1：真实调用链（SimWorld 控制循环）必须只按 50 Hz 下发，而不是每步 200 Hz。"""
-    cal, bus, br = _servo_setup()
+    """S1：真实调用链（SimWorld 控制循环）必须只按 50 Hz 下发，而不是每步 200 Hz。
+
+    期望值按控制循环实际累计的 dt 算，不用墙钟：Windows 上 sleep(5ms) 实际更长，
+    1 s 墙钟只累计约 0.95 s 的 dt，用墙钟会把调度抖动误判成抽稀失效。
+    """
+    from srobot.hal.servo_bridge import ServoBridge
+
+    class _DtBridge(ServoBridge):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.dt_sum = 0.0
+
+        def apply(self, eng, dt=0.005):
+            self.dt_sum += dt
+            return super().apply(eng, dt)
+
+    cal, bus, _ = _servo_setup()
+    br = _DtBridge(bus, cal, rate=50.0)
     w = load_world(servo_bridge=br)
     w.start()
     try:
         time.sleep(1.0)
-        sim_t = w.state()["t"]
-        frames = br.frames
     finally:
         w.stop()
-    expected = 50.0 * sim_t
-    assert abs(frames - expected) <= 2.0, \
-        "50 Hz 抽稀失效：frames=%d，按 sim_t=%.2fs 应约 %.0f 帧" % (frames, sim_t, expected)
+    expected = 50.0 * br.dt_sum
+    # 上界抓“未抽稀”（200 Hz 会到 ~4 倍）；下界容忍 _t 清零丢掉的不足一个周期的余数。
+    assert expected - 5.0 <= br.frames <= expected + 2.0, \
+        "50 Hz 抽稀异常：frames=%d，按累计 dt=%.3fs 应约 %.0f 帧" \
+        % (br.frames, br.dt_sum, expected)
 
 
 def test_estop_keeps_center_after_frames():

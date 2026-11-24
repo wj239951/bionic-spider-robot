@@ -45,6 +45,10 @@ tts:
   backend: null
   speak: true              # false = 只记字幕不播放（调试/无声卡）
   max_queue: 2             # 最多排 2 句，多了丢最旧的（宁可少说，不能卡步态）
+  # 长句拆成“首句 + 后续”：第一句先合成先播，缩短开口等待。
+  # 默认 false 保持整句行为；true = 在第一个逗号/分号处切一刀（不足 split_min_chars 不切）
+  split_clauses: false
+  split_min_chars: 12
   voice: zh-CN-XiaoxiaoNeural   # edge 用
   edge_rate: "+0%"
   edge_exe: edge-tts

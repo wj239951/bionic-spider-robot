@@ -31,6 +31,7 @@ from .perception import IoUTracker, MonocularRanger, PerceptionPipeline, Target
 from .perception.detector import ColorBlobDetector, Detection, make_detector
 from .perception.face import Face, FaceRecognizer, NullFaceDetector, make_face_detector
 from .perception.router import RemoteTargetSource, TargetRouter
+from .plan import PlanRouter, PlanRunner
 from .speech.asr import TextAsr, make_asr
 from .speech.mic import make_mic
 from .speech.tts import make_tts  # noqa: F401  (兼容旧路径)
@@ -86,7 +87,8 @@ class SimWorld:
                  face_cfg: Optional[Dict] = None,
                  face_detector=None,
                  camera_cfg: Optional[Dict] = None,
-                 servo_bridge=None):
+                 servo_bridge=None,
+                 plan_cfg: Optional[Dict] = None):
         self.robot = robot
         self.gcfg = gcfg
         self.size = size
@@ -183,6 +185,10 @@ class SimWorld:
                                                "save_thumb")}) if mcfg else None
         self._last_person = None
         self.task = TaskState(task_cfg or TaskConfig(), self.pipeline)
+        # ---- 离线 NL→Plan（规则优先、模型兜底；默认 plan.enabled=false 完全不加载）----
+        self.plan_runner = PlanRunner(plan_cfg)
+        # 与 router 共享同一个 runner：模型计划入队后由 _advance() 推进
+        self.plan_router = PlanRouter(plan_cfg, runner=self.plan_runner)
         self._margin_stopped = False
         # task.max_vx 与 gait.max_vx 都在限速：不一致时实际速度取更小值，启动时点名
         try:
@@ -221,6 +227,10 @@ class SimWorld:
         with self.lock:
             self.task.set_estop(bool(on))
             self.eng.set_estop(bool(on))
+        if on:
+            # 模型计划/在途推理都让路；急停本身不依赖它们
+            self.plan_runner.cancel("estop")
+            self.plan_router.on_estop()
         if center and on:
             self._center_servo()
 
@@ -434,6 +444,8 @@ class SimWorld:
                     self.eng = GaitEngine(self.robot, self.gcfg)
                     self.task = TaskState(self.task.cfg, self.pipeline)
                     self.joy = Command()
+                    self.plan_runner.cancel("reset")
+                    self.plan_router.drop_pending("reset")
                     if estop:
                         self._set_estop(True, center=False)
                         center_now = True
@@ -477,6 +489,7 @@ class SimWorld:
             tel["margin_stopped"] = self._margin_stopped
             tel["errors"] = list(self.errors[-5:])
             tel["servo"] = self.servo.stats() if self.servo is not None else None
+            tel["plan"] = self.plan_router.telemetry()
             return tel
 
     # ---------------------------------------------------------------- 主循环
@@ -499,6 +512,7 @@ class SimWorld:
             self.asr_error = str(exc)
             self._note_error("asr.start", exc)
             print("[语音] ASR 启动失败，退回文字通道：%s" % exc, flush=True)
+        self.plan_router.start()          # 默认 enabled=false：直接返回，不加载模型
         self._t0 = time.time()
         self._frames = 0
         self.running = True
@@ -548,6 +562,7 @@ class SimWorld:
         self._thread = None
         if th is not None and th.is_alive():
             th.join(timeout=2.0)
+        self.plan_router.stop()
         # 先等控制线程退出再关总线：避免 deinit 与正在进行的 set_pulse 抢 I2C
         bus = getattr(self.servo, "bus", None)
         if bus is not None and hasattr(bus, "close"):
@@ -562,19 +577,11 @@ class SimWorld:
         锁只保护共享状态；相机/推理/云 HTTP/落盘/JPEG 在锁外。
         """
         dt = 0.005
-        # ---- 语音：规则优先，云端兜底（云调用在锁外）----
+        # ---- 语音：安全旁路 → 规则 → 模型（异步）→ 云端；模型在 sim 线程外跑 ----
         text = self.asr.poll()
         if text:
-            from .speech.intent import COLORS, TARGETS, IntentParser, from_cloud
-
-            it = IntentParser().parse(text)
-            if it.action == "unknown" and self.cloud.llm_ready():
-                obj = self.cloud.parse_intent(
-                    text, vocab={"target": list(TARGETS), "color": list(COLORS)})
-                if obj:
-                    it = from_cloud(text, obj)
-            with self.lock:
-                self.task.on_intent(it)
+            self.plan_router.handle_text(text, self)
+        self.plan_router.poll(self)
 
         # ---- 感知（限频，锁外）----
         self._perceive_acc = getattr(self, "_perceive_acc", 0.0) + elapsed
@@ -586,15 +593,27 @@ class SimWorld:
         with self.lock:
             self._acc = getattr(self, "_acc", 0.0) + elapsed
             n = 0
+            plan_estop = False
             while self._acc >= dt and n < 40:
-                cmd = self.task.step(dt, self.joy, self.targets)
+                # 计划计时执行优先；返回 None 时交回任务状态机（含摇杆优先）
+                pcmd = (self.plan_runner.step(dt, self)
+                        if self.plan_runner.active else None)
+                if pcmd is not None:
+                    cmd = pcmd
+                else:
+                    cmd = self.task.step(dt, self.joy, self.targets)
                 if self.task.mode == Mode.DESCEND:
                     cmd = Command()
                 self.eng.step(dt, cmd)
+                if self.plan_runner.take_estop():
+                    plan_estop = True
                 self._acc -= dt
                 n += 1
             new_speech = self.task.pop_new_speech()
             safety = self.eng.safety_check()
+        # 模型 estop 只是另一个触发源：锁外统一走 _set_estop（含回中/保持窗口）
+        if plan_estop:
+            self._set_estop(True)
         # 舵机总线 I2C 写入也在锁外（评审第 3 节自查补充）：按本时间片推进的仿真步数
         # 一次性交给舵机桥抽稀，既保 50 Hz 又不把总线 I/O 塞进 Web 线程等待的临界区。
         if self.servo is not None:
