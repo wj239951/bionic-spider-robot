@@ -659,6 +659,7 @@ def test_frames_resume_after_estop_hold_expires():
     assert br2.stats()["holding"] is True, "中途抛错后保持窗口未生效"
     br2.apply(eng, 0.1)
     assert br2.frames == 0, "center() 中途抛错后，保持窗口内仍下发了关节角"
+    assert br2.errors == 1, "保持窗口内仍尝试写入总线（错误计数增加）"
 
 
 def test_margin_stop_roundtrip_telemetry_and_speed():
