@@ -606,8 +606,11 @@ def test_frames_resume_after_estop_hold_expires():
 
     class _SlowCenterBus(MockServoBus):
         slow = 0.0
+        fail_on = None
 
         def set_pulse(self, ch, us):
+            if ch == self.fail_on:
+                raise OSError("模拟 I2C 写入失败 ch=%d" % ch)
             if self.slow:
                 time.sleep(self.slow)
             super().set_pulse(ch, us)
@@ -645,6 +648,17 @@ def test_frames_resume_after_estop_hold_expires():
     stuck = [ch.channel for ch in cal.channels.values()
              if bus.pos[ch.channel] == ch.center_us]
     assert not stuck, "恢复后仍停留在中位：%s" % stuck
+
+    # 中途抛错：逐路 OSError 被吞掉，循环后的重设仍生效 → 保持窗口内首帧被挡
+    bus2 = _SlowCenterBus(16)
+    bus2.fail_on = 7
+    bus2.slow = 0.01                     # 其余 15 路共 150 ms > 60 ms 窗口
+    br2 = ServoBridge(bus2, cal, rate=50.0, estop_hold_ms=60.0)
+    br2.center()
+    assert br2.errors == 1, "中途抛错未计入 errors"
+    assert br2.stats()["holding"] is True, "中途抛错后保持窗口未生效"
+    br2.apply(eng, 0.1)
+    assert br2.frames == 0, "center() 中途抛错后，保持窗口内仍下发了关节角"
 
 
 def test_margin_stop_roundtrip_telemetry_and_speed():

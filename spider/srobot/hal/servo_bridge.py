@@ -131,7 +131,7 @@ class ServoBridge:
 
     def center(self) -> None:
         """急停/收腿：所有通道回中位（安全位），并在 estop_hold 窗口内保持。"""
-        self._hold_until = time.time() + self.estop_hold   # 兜底：写入中途异常也挡住 apply
+        self._hold_until = time.time() + self.estop_hold   # 中断/异常退出兜底：逐路异常由循环后重设覆盖
         with self._io_lock:                   # 与 apply() 的关节角写入串行
             for ch in self.cal.channels.values():
                 try:
