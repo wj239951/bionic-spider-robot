@@ -5,3 +5,4 @@ venv/
 assets/*.gif.tmp
 .idea/
 .vscode/
+logs/

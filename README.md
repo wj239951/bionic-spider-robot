@@ -7,6 +7,7 @@
 步态仿真 + 容错      8 腿 / 16 舵机，拆掉两条腿仍能走（自动切波状步态）
 视觉                 颜色检测 / YOLOv8n ONNX（本地）/ 远程协处理，四级降级
 语音                 麦克风 → VAD → sherpa-onnx 流式中文（或云端 ASR）→ 意图解析
+离线 NL→Plan        规则优先、模型兜底（默认关闭，shadow/enforce 可选）
 人物记忆             给遇到的人建档（特征向量），认得"又见面了"
 语音合成             piper / sherpa / edge-tts / espeak 四档降级
 状态屏               1.3" OLED：任务、日志流、告警
@@ -21,8 +22,11 @@
 pip install numpy pillow
 python spider/run_sim.py --selftest        # 10 秒输出全部关键指标
 python spider/run_sim.py --web             # 浏览器打开 127.0.0.1:8000
-python -m pytest spider/tests -q           # 185 项自动测试
+python -m pytest spider/tests -q           # 250 项自动测试
 ```
+
+> 离线 NL→Plan 默认关闭；需要时用 `python spider/run_sim.py --web --plan-mode shadow`
+> （只记录不执行）或 `enforce`（执行，需模型后端就绪）。详见 `spider/README.md`。
 
 真机（树莓派 5）：
 
@@ -48,7 +52,7 @@ python spider/run_sim.py --web --speech --display
 ```
 spider/
 ├─ run_sim.py            入口：--web / --gif / --selftest
-├─ configs/              robot.yaml（几何）gait.yaml（步态）camera/speech/face/display
+├─ configs/              robot.yaml（几何）gait.yaml（步态）plan.yaml（NL→Plan）等
 ├─ srobot/
 │  ├─ legs.py gait.py    单腿运动学、步态引擎、容错分级
 │  ├─ sim.py web.py      仿真世界、网页控制台（MJPEG + 接口）
@@ -57,9 +61,10 @@ spider/
 │  ├─ speech/            ASR、麦克风采集、意图解析、TTS
 │  ├─ cloud/             云端 ASR / LLM 意图（可选加速档，失败自动退回本地）
 │  ├─ memory/            人物记忆（在线聚类 + 持久化）
+│  ├─ plan/              NL→Plan 契约、异步模型路由、开环执行与急停让路
 │  └─ control/           任务状态机
-├─ tools/                容错矩阵、舵机标定、手柄、视觉基准、人脸登记
-├─ tests/                185 项测试
+├─ tools/                容错矩阵、舵机标定、手柄、视觉基准、人脸登记、plan 回放
+├─ tests/                250 项测试
 └─ deploy/               systemd 自启 + 联网/热点配置说明
 
 docs/

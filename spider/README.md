@@ -2,7 +2,7 @@
 
 > 参赛作品《基于视觉识别与语音交互的仿生八足蜘蛛机器人系统》的软件实现。
 > 当前状态：**步态、容错、感知、指令意图、任务状态机、舵机标定、手柄映射全部可运行**，
-> 185 项自动测试全绿；无第三方依赖即可跑完整演示（numpy + Pillow）。
+> 250 项自动测试全绿；无第三方依赖即可跑完整演示（numpy + Pillow）。
 
 ## 30 秒跑起来
 
@@ -68,6 +68,8 @@ spider/
 ├─ configs/
 │   ├─ robot.yaml            整机几何（髋位、腿长、站高、分组）
 │   ├─ gait.yaml             步态参数（周期、占空比、步幅、容错增益）
+│   ├─ plan.yaml             离线 NL→Plan（默认 enabled: false / mode: shadow）
+│   ├─ plan_system_prompt.txt 与数据集逐字一致的 system prompt 副本
 │   └─ servo.yaml            16 路舵机标定结果（由 calibrate.py 生成）
 ├─ srobot/
 │   ├─ config.py             极简 YAML（无 PyYAML 时自动回退）
@@ -89,13 +91,19 @@ spider/
 │   │   ├─ intent.py         动作+目标+颜色槽位解析，编辑距离兜底
 │   │   ├─ asr.py            sherpa-onnx / 文字输入降级
 │   │   └─ tts.py            piper / 静音降级
+│   ├─ plan/                 规则优先、模型兜底的 NL→Plan（默认不加载模型）
+│   │   ├─ schema.py         数据集契约移植 + 项目限幅
+│   │   ├─ backend.py        Transformers+LoRA / llama-server / Null
+│   │   ├─ runner.py         plan→Command 开环执行、取消、estop 抢占
+│   │   └─ router.py         安全旁路→规则→异步模型→clarify
 │   └─ control/task.py       任务状态机、指令—视觉确认闭环（卷线状态保留但默认关闭）
 ├─ tools/
 │   ├─ fault_matrix.py       生成容错能力矩阵
 │   ├─ calibrate.py          16 路舵机自动标定（支持 --mock）
 │   ├─ gamepad.py            手柄 HTTP 桥接（pygame 读取 → /api/cmd）
+│   ├─ replay_plans.py       v13 gold plan 回放（不加载模型）
 │   └─ remote_detector.py    笔记本远程检测协处理（UDP 回传目标）
-├─ tests/                    185 项自动测试
+├─ tests/                    250 项自动测试
 └─ assets/                   演示 GIF、能力矩阵
 ```
 
@@ -147,6 +155,28 @@ USB 麦 → arecord → EnergyVad → sherpa 流式中文 → 意图解析 ─�
 
 `configs/perception.yaml` 选检测器（`color` 零依赖 / `onnx` 本地推理），`configs/speech.yaml` 选 ASR 与麦克风。
 笔记本只剩"开浏览器看遥测"这一可选角色。
+
+### 离线 NL→Plan（规则优先、模型兜底）
+
+规则 `IntentParser` 命中时直接执行；只有返回 `unknown` 才异步问模型。急停/刹车/别动/危险/断电
+等安全词与规则命中一样永不经过模型；模型给出的 `estop` 只是一次额外请求，仍走
+`SimWorld._set_estop`（task/eng/舵机回中），不替代任何既有安全链。
+
+- **默认关闭**：`configs/plan.yaml` 是 `enabled: false`、`mode: shadow`，非紧急指令行为与
+  接入前一致；语音急停/刹车/危险/断电等安全词仍直接触发 `_set_estop`（不经模型）；
+- **开关**：`--plan-mode off|shadow|enforce`（shadow 只记录不执行）
+  与 `--plan-backend transformers|llama_server`；
+- **二次校验**：数据集 `validate_output` 移植 + 项目限幅（vx≤0.085、vy≤0.05、wz≤0.90、
+  distance≤0.5、angle≤180、estop 仅单步、终态动作只能末步），非法一律回 clarify，不裁剪执行；
+- **不阻塞控制回路**：单 worker 线程池异步推理，`poll()` 不取 `SimWorld.lock`，超时 4 s 丢弃
+  并回 clarify；同一时刻只允许 1 个推理在途，失败熔断后回纯规则；
+- **模型设置与评测一致**：贪心解码、`enable_thinking=False`、`max_new_tokens=192`，
+  system prompt 为 `configs/plan_system_prompt.txt`（与数据集逐字一致）；
+- **回放**：`python tools/replay_plans.py` 用 v13 的 175 条 gold plan 验证 Runner 可执行率，
+  不加载模型、不写临时文件。
+
+当前交付为 P0 + P1（模块/单测/回放 + shadow）；`enforce` 代码路径已实现但默认不启用。
+Pi 5 上的 TTFT/RSS/温度、真实 I2C 与 GGUF 量化精度仍需实机复测。
 
 ### 让机器人开口（TTS）
 
