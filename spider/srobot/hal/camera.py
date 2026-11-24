@@ -174,8 +174,9 @@ class UsbCamera(CameraBase):
     def close(self) -> None:
         try:
             self.cap.release()
-        except Exception:
-            pass
+        except Exception as exc:
+            # 释放失败会让下次打开报“设备忙”，必须留痕
+            _log.warning("USB 相机 release 失败：%s", exc)
 
 
 class CsiCamera(CameraBase):
@@ -221,8 +222,8 @@ class CsiCamera(CameraBase):
         try:
             self._picam.stop()
             self._picam.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            _log.warning("CSI 相机关闭失败：%s", exc)
 
 
 def make_camera(cfg: Dict, objects: Sequence[SceneObject], pose_fn) -> CameraBase:

@@ -25,6 +25,10 @@ import threading
 from collections import deque
 from typing import Dict, Iterable, List, Optional
 
+from ..log import get_logger
+
+_log = get_logger("mic")
+
 DEFAULT_RATE = 16000
 DEFAULT_CHUNK_MS = 100
 
@@ -169,17 +173,19 @@ class MicCapture:
             try:
                 proc.terminate()
                 proc.wait(timeout=1.0)
-            except Exception:
+            except Exception as exc:
+                _log.warning("arecord terminate 失败（%s），改 kill", exc)
                 try:
                     proc.kill()
                     proc.wait(timeout=0.5)
-                except Exception:
-                    pass
+                except Exception as exc2:
+                    # 杀不掉意味着声卡可能仍被占用，必须留痕
+                    _log.warning("arecord kill 失败：%s", exc2)
             try:
                 if proc.stdout is not None:
                     proc.stdout.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                _log.warning("arecord stdout 关闭失败：%s", exc)
         if self._thread is not None:
             self._thread.join(timeout=1.0)
             self._thread = None

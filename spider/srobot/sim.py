@@ -603,7 +603,7 @@ class SimWorld:
             except Exception as exc:
                 self._note_error("servo", exc)
 
-        # ---- 安全联锁 / 语音回执（锁外）----
+        # ---- 安全联锁 / 语音回执（锁内只做状态快照；I2C/语音在锁外）----
         if safety == "tilt":
             self._set_estop(True)
             self._note_error("safety", "tilt %.1f° 超过上限，已急停" % self.eng.tilt_deg)
@@ -616,11 +616,14 @@ class SimWorld:
                     self.health = "degraded"
             if not was:                   # 只记一次，避免 errors 被刷满
                 self._note_error("safety", "支撑裕度低于 stop_margin，步态已自动停车")
-        elif safety == "margin_low" and self.health == "ok":
-            with self.lock:
-                self.health = "degraded"
+        elif safety == "margin_low":
+            with self.lock:               # 读-判-写同锁：Web 线程也会改 health
+                if self.health == "ok":
+                    self.health = "degraded"
         if safety != "margin_stop":
-            self._margin_stopped = False
+            with self.lock:               # state() 在锁内读该字段，写也必须成对出现
+                if self._margin_stopped:
+                    self._margin_stopped = False
         for line in new_speech:
             if line:
                 self.last_reply = line
@@ -663,7 +666,8 @@ class SimWorld:
                     time.sleep(0.002)
         except Exception as exc:                  # 兜底：线程异常要留痕
             self._note_error("loop", exc)
-            self.health = "failed"
+            with self.lock:                       # 与 state()/_note_error 的锁内读写成对
+                self.health = "failed"            # 覆盖 _note_error 写的 degraded
         finally:
             self.running = False
 

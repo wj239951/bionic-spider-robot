@@ -18,9 +18,11 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from srobot import config, gait, legs, render
+from srobot.log import get_logger
 from srobot.sim import SimWorld
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
+_log = get_logger("run")
 
 
 def load():
@@ -348,8 +350,14 @@ def main() -> int:
             if disp is not None:
                 disp.stop()
             world.stop()
-            httpd.shutdown()
-            httpd.server_close()      # 释放监听端口（评审 M5；shutdown 不关 socket）
+            try:
+                httpd.shutdown()
+            except Exception as exc:
+                _log.warning("HTTP shutdown 失败：%s", exc)
+            try:
+                httpd.server_close()      # 释放监听端口（评审 M5；shutdown 不关 socket）
+            except Exception as exc:
+                _log.warning("HTTP server_close 失败（端口可能未释放）：%s", exc)
         return 0
     ap.print_help()
     return 0

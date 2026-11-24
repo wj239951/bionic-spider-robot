@@ -536,6 +536,82 @@ def test_estop_centers_even_when_request_raises():
     assert not off, "异常路径跳过了急停回中：%s" % off
 
 
+def test_margin_stop_roundtrip_telemetry_and_speed():
+    """margin_stop 往返：遥测置位 + 步态真停 + 错误只记一次 + 恢复后自动复位。
+
+    用调大 stop_margin 触发（不用打桩）：safety_check 与 gait.step 读同一个 cfg，
+    因此能同时验证“联锁报告停车”和“步态确实不走”两件事。
+    """
+    w = load_world()
+    w.joy.vx = 0.5                     # task 会 clamp 到 max_vx，让机器人真的在走
+    w._advance(0.05)
+    assert w.state()["speed"] > 0.0, "前置条件：正常应在地面行进"
+
+    base = w.gcfg.stop_margin
+    w.gcfg.stop_margin = 10.0          # 10 m 远大于任何支撑裕度 → 确定性触发
+    try:
+        w._advance(0.05)
+        st = w.state()
+        assert st["margin_stopped"] is True
+        assert st["health"] == "degraded"
+        assert st["speed"] == 0.0, "margin_stop 期间步态必须停车"
+        w._advance(0.05)               # 连续第二帧：错误只能记一次
+        hits = [e for e in w.state()["errors"] if "支撑裕度" in e]
+        assert len(hits) == 1, hits
+    finally:
+        w.gcfg.stop_margin = base
+    w._advance(0.05)                   # 恢复：裕度回到安全区
+    st = w.state()
+    assert st["margin_stopped"] is False
+    assert st["speed"] > 0.0, "恢复后应继续行进"
+
+
+def _capture_srobot_logger(name):
+    """srobot.* 的 propagate=False（log.py L30），caplog 抓不到，只能自挂 handler。"""
+    import logging
+
+    class _H(logging.Handler):
+        def __init__(self):
+            super().__init__()
+            self.msgs = []
+
+        def emit(self, record):
+            self.msgs.append(record.getMessage())
+
+    log = logging.getLogger(name)
+    old = log.level
+    h = _H()
+    log.addHandler(h)
+    log.setLevel(logging.WARNING)      # 不依赖 run_sim 是否调用过 setup()
+    return log, h, old
+
+
+def test_make_bus_warns_on_missing_or_unknown_backend():
+    """servo.backend 三种取值：缺省告警、写错告警并打出原值、显式 mock 静默。"""
+    from srobot.hal.servo import MockServoBus, make_bus
+
+    log, h, old = _capture_srobot_logger("srobot.servo")
+    try:
+        assert isinstance(make_bus({"servo": {"enabled": True}}), MockServoBus)
+        assert any("未设置 servo.backend" in m for m in h.msgs), h.msgs
+
+        h.msgs.clear()
+        assert isinstance(make_bus({"servo": {"enabled": True, "backend": "pca9685x"}}),
+                          MockServoBus)
+        assert any("无法识别" in m and "pca9685x" in m for m in h.msgs), h.msgs
+
+        h.msgs.clear()
+        make_bus({"servo": {"enabled": True, "backend": "mock"}})
+        assert h.msgs == [], h.msgs    # 显式 mock 必须静默
+
+        h.msgs.clear()
+        make_bus({"servo": {"enabled": False, "backend": "pca9685x"}})
+        assert h.msgs == [], h.msgs    # 未启用时桥不输出，不刷 warning
+    finally:
+        log.removeHandler(h)
+        log.setLevel(old)
+
+
 def test_gait_config_estop_hold_wired():
     """M3：gait.yaml 的 safety.estop_ms 真正作用到舵机急停保持窗口。"""
     cal, _bus, br = _servo_setup()
@@ -582,11 +658,20 @@ def test_http_413_closes_keepalive():
         conn.putheader("Content-Type", "application/json")
         conn.putheader("Content-Length", "70000")
         conn.putheader("X-Auth-Token", "tok")
+        # 只发请求头：服务端按 Content-Length 直接拒绝，不必等 body。
+        # 旧写法先灌 70 KB body，服务端不读就 close，内核会用 RST 丢弃未读数据，
+        # 客户端 getresponse() 会偶发 ConnectionAbortedError（WinError 10053）。
         conn.endheaders()
-        conn.send(b"{" + b" " * 70000 + b"}")
         r1 = conn.getresponse()
-        r1.read()
         assert r1.status == 413
+        try:
+            r1.read()
+        except (ConnectionError, OSError):
+            pass
+        try:
+            conn.send(b"{" + b" " * 70000 + b"}")   # 补发 body：连接已关，失败属预期
+        except Exception:
+            pass
         try:
             conn.request("GET", "/api/state", headers={"X-Auth-Token": "tok"})
             r2 = conn.getresponse()

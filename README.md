@@ -21,7 +21,7 @@
 pip install numpy pillow
 python spider/run_sim.py --selftest        # 10 秒输出全部关键指标
 python spider/run_sim.py --web             # 浏览器打开 127.0.0.1:8000
-python -m pytest spider/tests -q           # 180 项自动测试
+python -m pytest spider/tests -q           # 183 项自动测试
 ```
 
 真机（树莓派 5）：
@@ -59,7 +59,7 @@ spider/
 │  ├─ memory/            人物记忆（在线聚类 + 持久化）
 │  └─ control/           任务状态机
 ├─ tools/                容错矩阵、舵机标定、手柄、视觉基准、人脸登记
-├─ tests/                180 项测试
+├─ tests/                183 项测试
 └─ deploy/               systemd 自启 + 联网/热点配置说明
 
 docs/
