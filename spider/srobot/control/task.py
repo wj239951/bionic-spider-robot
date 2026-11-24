@@ -298,7 +298,13 @@ class TaskState:
 
     # ---------------------------------------------------------------- 安全
     def set_estop(self, on: bool) -> None:
-        """急停单一语义：置位时清掉待执行指令；解除时无条件回 IDLE 并清 target。"""
+        """急停单一语义：置位时清掉待执行指令；解除时回 IDLE 并清 target。
+
+        解除是幂等的：本来不在急停态时直接返回，避免“解除急停”
+        按钮顺手把 SEEK/FOLLOW 等正常任务重置掉。
+        """
+        if not on and not self.estop:
+            return
         self.estop = bool(on)
         if self.estop:
             self._enter(Mode.ESTOP)

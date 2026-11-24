@@ -50,6 +50,7 @@ button{background:#16233a;color:var(--fg);border:1px solid var(--line);border-ra
        padding:9px 14px;cursor:pointer;font-size:13px}
 button:hover{background:#1d2d48}
 button.stop{background:#4a1410;border-color:#8a2a20;color:#ffd9d0}
+button.resume{background:#123024;border-color:#1f6b45;color:#c9f7dd}
 .pad{display:grid;grid-template-columns:repeat(3,56px);gap:6px;justify-content:center;margin:8px 0}
 .pad button{height:48px;font-size:16px}
 .tag{display:inline-block;padding:1px 8px;border-radius:999px;font-size:12px}
@@ -109,9 +110,10 @@ input[type=text]{flex:1;background:#0e1626;border:1px solid var(--line);border-r
       <div class="btns">
         <button data-k="tl">左转 Q</button><button data-k="tr">右转 E</button>
         <button class="stop" id="estop">急停</button>
+        <button class="resume" id="clear_estop">解除急停</button>
         <button id="reset">复位</button>
       </div>
-      <div class="hint">按住持续动作，松手即停；空格为停止。</div>
+      <div class="hint">按住持续动作，松手即停；空格为停止。急停会锁存：需点“解除急停”才能再接受指令；“复位”只重建机身与故障，不解急停。</div>
     </div>
     <div class="card">
       <div class="k" style="margin-bottom:6px">断腿容错（点击切换：正常 / 失效）</div>
@@ -127,6 +129,7 @@ LEGS.forEach(id=>{const d=document.createElement("div");d.className="leg";d.data
   d.textContent=id;d.onclick=()=>post({fault:id});legsEl.appendChild(d);});
 document.getElementById("clear").onclick=()=>post({clear_faults:true});
 document.getElementById("estop").onclick=()=>post({estop:true});
+document.getElementById("clear_estop").onclick=()=>post({estop:false});
 document.getElementById("reset").onclick=()=>post({reset:true});
 const voiceEl=document.getElementById("voice");
 function sendVoice(t){ if(!t) return; post({voice:t}); document.getElementById("say").textContent="…"; }

@@ -227,6 +227,10 @@ class SimWorld:
         with self.lock:
             self.task.set_estop(bool(on))
             self.eng.set_estop(bool(on))
+            if on:
+                # 摇杆残余也必须清：语音/模型触发的急停（安全旁路）不经过
+                # apply() 的清零分支，否则解除后会带着旧速度继续运动。
+                self.joy = Command()
         if on:
             # 模型计划/在途推理都让路；急停本身不依赖它们
             self.plan_runner.cancel("estop")
