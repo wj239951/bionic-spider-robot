@@ -131,7 +131,7 @@ class ServoBridge:
 
     def center(self) -> None:
         """急停/收腿：所有通道回中位（安全位），并在 estop_hold 窗口内保持。"""
-        self._hold_until = time.time() + self.estop_hold
+        self._hold_until = time.time() + self.estop_hold   # 兜底：写入中途异常也挡住 apply
         with self._io_lock:                   # 与 apply() 的关节角写入串行
             for ch in self.cal.channels.values():
                 try:
@@ -139,6 +139,8 @@ class ServoBridge:
                 except Exception as exc:
                     self.errors += 1
                     self.last_error = str(exc)
+            # 从最后一路写完起算：I2C 慢于 estop_hold 时也不会“刚写完就过期”
+            self._hold_until = time.time() + self.estop_hold
 
     def stats(self) -> Dict:
         return {"frames": self.frames, "errors": self.errors,

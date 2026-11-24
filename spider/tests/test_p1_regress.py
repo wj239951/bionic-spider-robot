@@ -594,6 +594,59 @@ def test_center_and_apply_serialize_bus_writes():
     assert br2.frames == 0, "等锁期间进入保持窗口后仍下发了关节角"
 
 
+def test_frames_resume_after_estop_hold_expires():
+    """解除急停：保持窗口内不发帧，到期后 frames 恢复增长（绝对值重发，不补帧）。
+
+    用每路 10 ms 的慢总线模拟真机 I2C：16 路共 160 ms，远大于 60 ms 保持窗口。
+    _hold_until 必须从最后一路写完起算，否则 center() 返回时窗口已过期，
+    下一帧关节角会立刻覆盖中位。
+    """
+    from srobot.hal.servo import MockServoBus
+    from srobot.hal.servo_bridge import ServoBridge, ServoCalibration
+
+    class _SlowCenterBus(MockServoBus):
+        slow = 0.0
+
+        def set_pulse(self, ch, us):
+            if self.slow:
+                time.sleep(self.slow)
+            super().set_pulse(ch, us)
+
+    rc = config.load(os.path.join(ROOT, "configs", "robot.yaml"))
+    gc = config.load(os.path.join(ROOT, "configs", "gait.yaml"))
+    cal = ServoCalibration.from_dict(config.load(os.path.join(ROOT, "configs", "servo.yaml")))
+    eng = gait.GaitEngine(legs.build_robot(rc), gait.GaitConfig.from_dict(gc))
+    for rt in eng.legs.values():            # 远离中位，才能分辨“恢复后是否重发关节角”
+        rt.joints.theta1 = rt.joints.theta2 = 0.25
+
+    bus = _SlowCenterBus(16)
+    br = ServoBridge(bus, cal, rate=50.0, estop_hold_ms=60.0)
+    eng.set_estop(True)
+    br.apply(eng, 0.1)
+    assert br.frames == 0, "急停中不应下发关节角"
+
+    bus.slow = 0.01
+    t0 = time.time()
+    br.center()                          # 16 路 × 10 ms = 160 ms > 60 ms 窗口
+    elapsed = time.time() - t0
+    bus.slow = 0.0
+    assert elapsed > br.estop_hold, \
+        "慢总线未生效：%.3fs ≤ %.3fs" % (elapsed, br.estop_hold)
+    assert br.stats()["holding"] is True, "保持窗口应从最后一路写完起算"
+
+    eng.set_estop(False)
+    br.apply(eng, 0.1)                   # 窗口未到期：必须继续丢帧
+    assert br.frames == 0, "保持窗口内下发了关节角"
+
+    time.sleep(br.estop_hold + 0.02)     # 到期
+    assert br.stats()["holding"] is False
+    br.apply(eng, 0.1)                   # 到期后首帧：恢复下发
+    assert br.frames == 1, "窗口到期后未恢复下发"
+    stuck = [ch.channel for ch in cal.channels.values()
+             if bus.pos[ch.channel] == ch.center_us]
+    assert not stuck, "恢复后仍停留在中位：%s" % stuck
+
+
 def test_margin_stop_roundtrip_telemetry_and_speed():
     """margin_stop 往返：遥测置位 + 步态真停 + 错误只记一次 + 恢复后自动复位。
 
