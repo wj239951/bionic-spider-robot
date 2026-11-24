@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import math
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence
@@ -78,7 +79,9 @@ class ServoBridge:
     安全约束（评审 S2/M3）：
     * 急停期间**不下发关节角**（否则 center() 之后下一帧就被覆盖）；
     * `estop_hold_s` 窗口内（默认取 gait.yaml 的 safety.estop_ms=200 ms）保持中位，
-      让“急停→回中”在真机上有可测量的响应时间。
+      让“急停→回中”在真机上有可测量的响应时间；
+    * `apply()`（sim 线程）与 `center()`（Web 线程）对总线的写用 `_io_lock` 串行；
+      apply 拿到锁后二次检查急停/保持窗口，避免回中之后被 in-flight 的关节角覆盖。
     """
 
     def __init__(self, bus, calibration: ServoCalibration, rate: float = 50.0,
@@ -88,6 +91,7 @@ class ServoBridge:
         self.rate = float(rate)
         self.estop_hold = float(estop_hold_ms) / 1000.0
         self._hold_until = 0.0
+        self._io_lock = threading.Lock()      # 只保护总线写入循环（sim 线程 vs Web 线程）
         self.frames = 0
         self.errors = 0
         self.last_error = ""
@@ -106,17 +110,21 @@ class ServoBridge:
             return
         self._t = 0.0
         try:
-            for leg in eng.robot.legs:
-                rt = eng.legs.get(leg.id)
-                if rt is None:
-                    continue
-                yaw = self.cal.channels.get("%s_yaw" % leg.id)
-                pitch = self.cal.channels.get("%s_pitch" % leg.id)
-                if yaw is not None:
-                    self.bus.set_pulse(yaw.channel, _angle_to_us(yaw, rt.joints.theta1))
-                if pitch is not None:
-                    self.bus.set_pulse(pitch.channel, _angle_to_us(pitch, rt.joints.theta2))
-            self.frames += 1
+            with self._io_lock:               # 只包 I2C 循环：与 center() 串行
+                if (getattr(eng, "estop", False)
+                        or time.time() < self._hold_until):
+                    return                    # 等锁期间已急停/回中：本帧放弃下发
+                for leg in eng.robot.legs:
+                    rt = eng.legs.get(leg.id)
+                    if rt is None:
+                        continue
+                    yaw = self.cal.channels.get("%s_yaw" % leg.id)
+                    pitch = self.cal.channels.get("%s_pitch" % leg.id)
+                    if yaw is not None:
+                        self.bus.set_pulse(yaw.channel, _angle_to_us(yaw, rt.joints.theta1))
+                    if pitch is not None:
+                        self.bus.set_pulse(pitch.channel, _angle_to_us(pitch, rt.joints.theta2))
+                self.frames += 1
         except Exception as exc:              # 总线异常不能杀死控制回路
             self.errors += 1
             self.last_error = str(exc)
@@ -124,12 +132,13 @@ class ServoBridge:
     def center(self) -> None:
         """急停/收腿：所有通道回中位（安全位），并在 estop_hold 窗口内保持。"""
         self._hold_until = time.time() + self.estop_hold
-        for ch in self.cal.channels.values():
-            try:
-                self.bus.set_pulse(ch.channel, ch.center_us)
-            except Exception as exc:
-                self.errors += 1
-                self.last_error = str(exc)
+        with self._io_lock:                   # 与 apply() 的关节角写入串行
+            for ch in self.cal.channels.values():
+                try:
+                    self.bus.set_pulse(ch.channel, ch.center_us)
+                except Exception as exc:
+                    self.errors += 1
+                    self.last_error = str(exc)
 
     def stats(self) -> Dict:
         return {"frames": self.frames, "errors": self.errors,

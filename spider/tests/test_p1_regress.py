@@ -536,6 +536,64 @@ def test_estop_centers_even_when_request_raises():
     assert not off, "异常路径跳过了急停回中：%s" % off
 
 
+def test_center_and_apply_serialize_bus_writes():
+    """并发：center() 与进行中的 apply() 必须串行写总线，中位不能被关节角覆盖。
+
+    旧实现 apply 只在写入前检查一次急停：检查通过后 center 写满中位，apply 仍会把
+    剩余通道改成关节角。用“卡住 apply 第一路写入”的总线稳定复现该窗口——加锁后
+    center 必须等 apply 整轮结束再统一回中。
+    """
+    from srobot.hal.servo import MockServoBus
+    from srobot.hal.servo_bridge import ServoBridge, ServoCalibration
+
+    entered, release = threading.Event(), threading.Event()
+
+    class _SlowBus(MockServoBus):
+        def set_pulse(self, ch, us):
+            # 只卡 apply 线程第一次写；center 线程照常写，模拟回中抢先
+            if threading.current_thread().name == "apply" and not entered.is_set():
+                entered.set()
+                release.wait(timeout=3.0)
+            super().set_pulse(ch, us)
+
+    rc = config.load(os.path.join(ROOT, "configs", "robot.yaml"))
+    gc = config.load(os.path.join(ROOT, "configs", "gait.yaml"))
+    cal = ServoCalibration.from_dict(config.load(os.path.join(ROOT, "configs", "servo.yaml")))
+    eng = gait.GaitEngine(legs.build_robot(rc), gait.GaitConfig.from_dict(gc))
+    for rt in eng.legs.values():            # 远离中位，才能分辨“被覆盖”
+        rt.joints.theta1 = rt.joints.theta2 = 0.25
+
+    bus = _SlowBus(16)
+    br = ServoBridge(bus, cal, rate=50.0, estop_hold_ms=5000.0)
+    th_a = threading.Thread(target=br.apply, args=(eng, 0.1), name="apply")
+    th_a.start()
+    assert entered.wait(3.0), "apply 未按预期写总线"
+    th_c = threading.Thread(target=br.center, name="center")
+    th_c.start()
+    time.sleep(0.1)                          # 旧实现：center 此刻已写满 16 路中位
+    release.set()
+    th_a.join(timeout=3.0)
+    th_c.join(timeout=3.0)
+    assert not th_a.is_alive() and not th_c.is_alive(), "线程未退出（疑似死锁）"
+    off = [ch.channel for ch in cal.channels.values()
+           if bus.pos[ch.channel] != ch.center_us]
+    assert not off, "回中后被进行中的 apply 覆盖：%s" % off
+
+    # 二次检查：apply 已过外层急停检查、在等锁期间 center 进入保持窗口 → 放弃本帧
+    br2 = ServoBridge(MockServoBus(16), cal, rate=50.0, estop_hold_ms=5000.0)
+    br2._io_lock.acquire()                  # 模拟 center() 正在写总线
+    try:
+        th = threading.Thread(target=br2.apply, args=(eng, 0.1))
+        th.start()
+        time.sleep(0.05)                    # 确保 apply 已过外层检查并在等锁
+        br2._hold_until = time.time() + 5.0
+    finally:
+        br2._io_lock.release()
+    th.join(timeout=3.0)
+    assert not th.is_alive()
+    assert br2.frames == 0, "等锁期间进入保持窗口后仍下发了关节角"
+
+
 def test_margin_stop_roundtrip_telemetry_and_speed():
     """margin_stop 往返：遥测置位 + 步态真停 + 错误只记一次 + 恢复后自动复位。
 
