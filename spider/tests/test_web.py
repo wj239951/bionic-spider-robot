@@ -134,6 +134,40 @@ def test_voice_and_fault_over_http():
         assert s.state()["legs"]["L2"]["state"] != "fault"
 
 
+def test_web_clear_estop_button_recovers():
+    """网页必须能解除急停：按钮存在、走 {estop:false}，解除后能再执行指令。
+
+    旧实现只有“急停”和“复位”，而“复位”按安全约束不解除急停，
+    导致浏览器里没有任何恢复路径（本用例在旧代码上失败）。
+    """
+    with _Srv() as s:
+        html = s.get("/").decode("utf-8")
+        assert 'id="clear_estop"' in html, "网页缺少“解除急停”按钮"
+        assert "post({estop:false})" in html, "“解除急停”未接 {estop:false}"
+
+        s.post({"estop": True})
+        time.sleep(0.3)
+        st = s.state()
+        assert st["task"]["estop"] is True and st["task"]["mode"] == "ESTOP"
+        assert st["speed"] == 0.0
+
+        # “复位”只重建机身/故障，既有安全约束要求它不得静默解急停
+        s.post({"reset": True})
+        time.sleep(0.2)
+        assert s.state()["task"]["estop"] is True
+
+        # 网页“解除急停”按钮发的就是这个请求
+        s.post({"estop": False})
+        time.sleep(0.2)
+        st = s.state()
+        assert st["task"]["estop"] is False and st["task"]["mode"] == "IDLE"
+
+        # 解除后必须能接受并执行新的运动指令
+        s.post({"vx": 0.05})
+        time.sleep(1.0)
+        assert s.state()["speed"] > 0.02, "解除急停后仍不接受运动指令"
+
+
 def run_all():
     fns = [(k, v) for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     ok = 0

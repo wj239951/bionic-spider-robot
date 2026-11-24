@@ -226,6 +226,26 @@ def test_estop_discards_queued_motion():
     assert cmd.vx == 0, "解除急停后不得执行急停期间缓存的指令"
 
 
+def test_estop_clears_residual_joystick():
+    """安全词/模型触发的急停也必须清掉摇杆残余，解除后不得继续运动。
+
+    API 的 {estop:true} 分支自己清了 joy；但语音“急停”走的是
+    router 安全旁路 → _set_estop，旧实现没清，解除后会带着旧速度继续走。
+    """
+    w = load_world()
+    try:
+        w.joy.vx = 0.05
+        w.plan_router.handle_text("急停", w)      # 安全旁路，不依赖 plan.enabled
+        assert w.eng.estop and w.task.estop
+        assert w.joy.vx == 0, "急停未清摇杆残余，解除后会继续运动"
+        w.apply({"estop": False})
+        assert w.task.mode is Mode.IDLE and not w.task.estop
+        cmd = w.task.step(0.005, w.joy, w.targets)
+        assert cmd.vx == 0 and cmd.wz == 0
+    finally:
+        w.stop()
+
+
 def test_voice_stop_keeps_estop_latched():
     t = make_task()
     t.set_estop(True)
