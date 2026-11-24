@@ -1,0 +1,45 @@
+# 离线 NL→Plan：规则优先、模型兜底（方案《模型在项目中的应用（有条件应用）》§6）
+#
+# 回滚：enabled: false 或命令行 --plan-mode off 即可立即退回纯规则；
+# 模型服务可独立停用，急停/手柄/网页通道不受影响。
+plan:
+  enabled: false                 # 上线前默认关闭（P0/P1 阶段）
+  mode: shadow                   # off | shadow | enforce（shadow 只记录不执行）
+  backend: llama_server          # transformers（开发机） | llama_server（Pi，GGUF）
+  base_model: D:/models/Qwen3-0.6B
+  adapter: D:/models/qwen3-0.6b-spider-nl2plan-lora
+  server_url: http://127.0.0.1:8080
+  # system prompt 逐字取自数据集 schema/system_prompt.txt（项目内副本，Pi 离线可用）
+  system_prompt: configs/plan_system_prompt.txt
+  timeout_s: 4.0                 # 超时即丢弃结果并回 clarify
+  max_new_tokens: 192
+  temperature: 0.0               # 贪心解码，与评测设置一致
+  max_input_chars: 200
+  max_steps: 4
+  max_step_s: 5.0                # 单个 move/turn 的开环上限，超出截断
+  min_interval_s: 2.0            # 同一通道两次模型调用的最小间隔
+  safety_bypass_keywords: [急停, 刹车, 立即停, 别动, 危险, 断电, emergency]
+  emergency_keywords: [急停, 刹车, 立即停, 危险, 断电, emergency]
+  speed_map: {slow: 0.6, normal: 1.0, fast: 1.4}
+  circuit_fail_threshold: 5      # 窗口内失败次数达到即熔断
+  circuit_window_s: 600
+  telemetry: true
+  audit_log: logs/plan_audit.jsonl   # 留空则不落审计日志
+
+  # ---- 工程手段（全部不涉及训练；置回 false/默认值即可回滚）----
+  # 超时/急停后在途推理的“弃用名额”。0 = 旧行为（必须等 worker 跑完才接新活）。
+  max_stale: 2
+  # 规则只吃到首个动作（如“先左转再往前走”）时改走模型；false = 只执行首个动作（旧行为）
+  multi_action_route: true
+  # 同文本已校验计划直接复用，跳过推理；false = 每次都推理
+  cache_plans: true
+  cache_size: 32
+  # 推理超过 filler_delay_s 仍无结果时先说一句，避免静默；置空 = 不说（旧行为）
+  filler_text: "我看看"
+  filler_delay_s: 0.8
+  # 后端加载后跑一次 1-token 预热，避免首条指令吃冷启动；false = 不预热
+  warmup: true
+  # llama-server 前缀缓存（system prompt 固定，可省 prefill）；false = 不回传 cache_prompt
+  cache_prompt: true
+  # llama-server 强制 JSON 对象（约束解码轻量版）；false = 只靠提示词约束
+  json_mode: false
