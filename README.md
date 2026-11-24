@@ -22,7 +22,7 @@
 pip install numpy pillow
 python spider/run_sim.py --selftest        # 10 秒输出全部关键指标
 python spider/run_sim.py --web             # 浏览器打开 127.0.0.1:8000
-python -m pytest spider/tests -q           # 250 项自动测试
+python -m pytest spider/tests -q           # 282 项自动测试
 ```
 
 > 离线 NL→Plan 默认关闭；需要时用 `python spider/run_sim.py --web --plan-mode shadow`
@@ -64,7 +64,7 @@ spider/
 │  ├─ plan/              NL→Plan 契约、异步模型路由、开环执行与急停让路
 │  └─ control/           任务状态机
 ├─ tools/                容错矩阵、舵机标定、手柄、视觉基准、人脸登记、plan 回放
-├─ tests/                250 项测试
+├─ tests/                282 项测试
 └─ deploy/               systemd 自启 + 联网/热点配置说明
 
 docs/
