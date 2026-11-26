@@ -249,6 +249,9 @@ class Js0Reader:
             except BlockingIOError:
                 break
             except OSError:
+                # 设备被拔掉/驱动异常：必须标记不可用。旧实现只 break，available
+                # 仍为 True，read() 会继续返回冻结的旧摇杆值，上层按最后速度一直走。
+                self.close()
                 break
             if not chunk:
                 break

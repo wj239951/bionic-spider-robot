@@ -81,6 +81,12 @@ input[type=text]{flex:1;background:#0e1626;border:1px solid var(--line);border-r
      margin-top:8px;font-size:13px;min-height:36px}
 .chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
 .chips button{padding:6px 10px;font-size:12px}
+.cam-overlay{position:fixed;inset:0;background:rgba(3,8,18,.86);display:flex;
+             align-items:center;justify-content:center;z-index:99;padding:16px}
+.cam-overlay[hidden]{display:none}
+.cam-box{position:relative;background:#0e1626;border:1px solid var(--line);
+         border-radius:12px;padding:14px;max-width:94vw;max-height:92vh}
+.cam-box img{width:auto;max-width:88vw;max-height:76vh;margin:0 auto;min-width:320px;min-height:240px}
 </style></head><body>
 <div class="wrap">
   <div class="left">
@@ -90,6 +96,10 @@ input[type=text]{flex:1;background:#0e1626;border:1px solid var(--line);border-r
       <div class="cams">
         <img id="stream" src="/stream" onerror="retryStream(this)">
         <img id="streamcam" src="/stream_cam" onerror="retryStream(this)">
+      </div>
+      <div class="btns" style="margin-top:10px">
+        <button id="camOpen">打开摄像头画面</button>
+        <span class="hint" id="camState">真实摄像头（IMX219）按需抓拍，1 秒刷新</span>
       </div>
     </div>
     <div class="card">
@@ -101,6 +111,10 @@ input[type=text]{flex:1;background:#0e1626;border:1px solid var(--line);border-r
       <div class="row"><span class="k">识别目标</span><span class="v" id="targets">—</span></div>
       <div class="row"><span class="k">感知档位</span><span class="v" id="perc">—</span></div>
       <div class="row"><span class="k">渲染帧率</span><span class="v" id="fps">—</span></div>
+      <div class="row"><span class="k">舵机桥</span><span class="v" id="servo">—</span></div>
+      <div class="row"><span class="k">健康度</span><span class="v" id="health">—</span></div>
+      <div class="row"><span class="k">指令通道</span><span class="v" id="tx">—</span></div>
+      <div class="row"><span class="k">最近错误</span><span class="v" id="err">—</span></div>
     </div>
   </div>
   <div class="right">
@@ -142,6 +156,13 @@ input[type=text]{flex:1;background:#0e1626;border:1px solid var(--line);border-r
     </div>
   </div>
 </div>
+<div id="camOverlay" class="cam-overlay" hidden>
+  <div class="cam-box">
+    <button class="stop" id="camClose" style="position:absolute;right:10px;top:10px;z-index:2">关闭</button>
+    <img id="camBig" alt="摄像头画面">
+    <div class="hint" id="camHint">正在获取真实摄像头画面…</div>
+  </div>
+</div>
 <script>
 const LEGS=["L1","L2","L3","L4","R1","R2","R3","R4"];
 const legsEl=document.getElementById("legs");
@@ -175,12 +196,47 @@ document.querySelectorAll("[data-k]").forEach(b=>{const k=b.dataset.k;
   b.addEventListener("mousedown",on);b.addEventListener("mouseup",off);
   b.addEventListener("mouseleave",off);b.addEventListener("touchstart",on);
   b.addEventListener("touchend",off);});
+setInterval(()=>{if(Object.keys(held).some(k=>held[k]))refresh();},200);
 function retryStream(img){setTimeout(()=>{img.src=img.src.split("?")[0]+"?t="+Date.now();},1200);}
 const TOKEN=new URLSearchParams(location.search).get("token")||"";
 function withToken(u){return TOKEN?u+(u.indexOf("?")>=0?"&":"?")+"token="+encodeURIComponent(TOKEN):u;}
-async function post(body){await fetch(withToken("/api/cmd"),{method:"POST",
-  headers:{"Content-Type":"application/json","X-Auth-Token":TOKEN},
-  body:JSON.stringify(body)}).catch(()=>{});}
+let camTimer=null;
+function camGrab(){
+  const img=document.getElementById("camBig");
+  const base=withToken("/camera");
+  img.src=base+(base.indexOf("?")>=0?"&":"?")+"t="+Date.now();
+  document.getElementById("camHint").textContent="真实摄像头画面（每 1 秒刷新）";
+}
+function camStop(){
+  if(camTimer){clearInterval(camTimer);camTimer=null;}
+  const img=document.getElementById("camBig");
+  if(img) img.removeAttribute("src");
+}
+document.getElementById("camOpen").onclick=()=>{
+  document.getElementById("camOverlay").hidden=false;
+  camGrab();
+  if(camTimer) clearInterval(camTimer);
+  camTimer=setInterval(camGrab,1000);
+};
+document.getElementById("camClose").onclick=()=>{
+  document.getElementById("camOverlay").hidden=true;
+  camStop();
+};
+let txfail=0;
+async function post(body){
+  // 运动类指令带 0.5 s 租约：页面关闭/断网后机器人 0.5 s 内自动停
+  // （不带 ttl 的旧客户端仍是“一次指令持续生效”，不受影响）
+  if("vx" in body||"vy" in body||"wz" in body) body=Object.assign({},body,{ttl:0.5});
+  try{
+    const r=await fetch(withToken("/api/cmd"),{method:"POST",
+      headers:{"Content-Type":"application/json","X-Auth-Token":TOKEN},
+      body:JSON.stringify(body)});
+    txfail=r.ok?0:txfail+1;
+  }catch(e){txfail++;}
+  const el=document.getElementById("tx");
+  if(el) el.textContent=txfail?("失败 ×"+txfail+"（网络/令牌/被拒）"):"正常";
+  if(txfail) console.warn("指令发送失败",body);
+}
 ["stream","streamcam"].forEach(id=>{const el=document.getElementById(id);
   if(el) el.src=withToken(el.getAttribute("src"));});
 async function tick(){
@@ -208,6 +264,15 @@ async function tick(){
     const tg=s.targets.map(t=>`${t.cls}${t.color?"/"+t.color:""} ${t.dist?t.dist.toFixed(1)+"m":"?"}`).join("　");
     document.getElementById("targets").textContent=tg||"（无）";
     document.getElementById("fps").textContent=s.fps.toFixed(0);
+    const sv=s.servo;
+    document.getElementById("servo").textContent=sv
+      ?("帧 "+sv.frames+" · 错 "+sv.errors+(sv.disabled?" · 已停发":""))
+      :"未接入（Mock/无总线）";
+    const he=document.getElementById("health");
+    he.textContent=s.health||"—";
+    he.style.color=s.health==="ok"?"#4ade80":(s.health==="degraded"?"#f5b842":"#e25a30");
+    const er=s.errors||[];
+    document.getElementById("err").textContent=er.length?er[er.length-1]:"—";
     if(s.perception){
       const lv=s.perception.level;
       const nm={1:"① 远程模型",2:"② 本地模型",3:"③ 本地颜色"}[lv]||"④ 无视觉";

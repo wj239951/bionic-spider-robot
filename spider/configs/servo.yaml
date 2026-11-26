@@ -3,6 +3,8 @@
 servo:
   enabled: true
   # 真机必须再加一行：backend: pca9685（缺省 = MockBus，只出仿真，不驱动真舵机）
+  # 注：Windows 上没装 adafruit 库时，启动会打印「[舵机] 未接入」并继续跑仿真。
+  backend: pca9685
   channels:
     - {name: L1_yaw, channel: 0, min_us: 660, max_us: 2340, center_us: 1500, inverted: false}
     - {name: L1_pitch, channel: 1, min_us: 660, max_us: 2340, center_us: 1500, inverted: false}

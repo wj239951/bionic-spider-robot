@@ -78,6 +78,11 @@ class FrameHub:
 
 
 class SimWorld:
+    # 摇杆租约（deadman）：客户端在 payload 里带 ttl（秒）时启用——超过 ttl 没有
+    # 新指令就强制清零。不带 ttl 的旧客户端保持“一次指令持续生效”的语义，
+    # 因此网页/手柄可以自己选安全策略，而不破坏既有调用方。
+    JOY_TTL_MAX = 10.0
+
     def __init__(self, robot: Robot, gcfg: GaitConfig, size=(760, 560),
                  task_cfg: Optional[TaskConfig] = None,
                  objects: Optional[List[SceneObject]] = None,
@@ -99,6 +104,10 @@ class SimWorld:
         self.hub_cam = FrameHub()
         self.lock = threading.RLock()
         self.joy = Command()
+        # 摇杆租约：joy_ttl==0 表示无租约（旧语义，指令持续生效）；
+        # joy_ts 只在经 apply() 写入摇杆时打戳。
+        self.joy_ts = 0.0
+        self.joy_ttl = 0.0
         self.running = False
         self.fps = 20.0
         self._thread: Optional[threading.Thread] = None
@@ -207,6 +216,16 @@ class SimWorld:
                 self.servo.estop_hold = float(self.gcfg.safety_estop_ms) / 1000.0
             except Exception:
                 pass
+        # 总线连续写失败时升级 health：桥自身只负责停发/关断，由这里汇总到遥测
+        if self.servo is not None and hasattr(self.servo, "on_fault"):
+            self.servo.on_fault = self._servo_fault
+        # 倾角保护依赖 IMU 更新 eng.tilt_deg；当前没有 IMU 采样代码，该值恒为 0，
+        # safety.max_tilt_deg 在真机上永远不会触发——必须在日志里说清楚，
+        # 否则会误以为有一层“翻倒即急停”的保护。
+        if self.servo is not None:
+            _log.warning("倾角保护未接入：gait.tilt_deg 恒为 0（无 IMU 采样），"
+                         "safety.max_tilt_deg=%.0f° 在真机不会触发",
+                         float(getattr(self.gcfg, "safety_max_tilt_deg", 0.0)))
 
     # ---------------------------------------------------------------- 工具
     def _note_error(self, where: str, exc) -> None:
@@ -234,6 +253,8 @@ class SimWorld:
                 # 摇杆残余也必须清：语音/模型触发的急停（安全旁路）不经过
                 # apply() 的清零分支，否则解除后会带着旧速度继续运动。
                 self.joy = Command()
+                self.joy_ts = 0.0
+                self.joy_ttl = 0.0
         if on:
             # 模型计划/在途推理都让路；急停本身不依赖它们
             self.plan_runner.cancel("estop")
@@ -249,6 +270,10 @@ class SimWorld:
             self.servo.center()
         except Exception as exc:
             self._note_error("servo_estop", exc)
+
+    def _servo_fault(self, msg: str) -> None:
+        """舵机桥连续写失败（已主动停发）：升级 health，让遥测/网页能看出来。"""
+        self._note_error("servo_fault", msg)
 
     def _pose(self):
         return (self.eng.body[0], self.eng.body[1], self.eng.body[2])
@@ -423,18 +448,32 @@ class SimWorld:
                     key = "estop" if req == "clear_estop" else req
                     if payload.get(key) is None:
                         payload[key] = False if req == "clear_estop" else True
+                # 可选租约：带 ttl 的客户端（网页/手柄）启用 deadman；
+                # 不带则保持旧语义，避免破坏脚本/回归测试。
+                if "ttl" in payload:
+                    try:
+                        self.joy_ttl = max(0.0, min(self.JOY_TTL_MAX, float(payload["ttl"])))
+                    except (TypeError, ValueError):
+                        self.joy_ttl = 0.0
                 if "vx" in payload:
                     self.joy.vx = self._finite(payload["vx"], "vx")
+                    self.joy_ts = time.time()
                 if "vy" in payload:
                     self.joy.vy = self._finite(payload["vy"], "vy")
+                    self.joy_ts = time.time()
                 if "wz" in payload:
                     self.joy.wz = self._finite(payload["wz"], "wz")
+                    self.joy_ts = time.time()
                 if payload.get("joy_stop"):
                     self.joy = Command()
+                    self.joy_ts = 0.0
+                    self.joy_ttl = 0.0
                 if payload.get("estop") is True:
                     self._set_estop(True, center=False)
                     center_now = True
                     self.joy = Command()
+                    self.joy_ts = 0.0
+                    self.joy_ttl = 0.0
                 elif payload.get("estop") is False:
                     self._set_estop(False, center=False)
                 if "fault" in payload and payload["fault"]:
@@ -606,6 +645,13 @@ class SimWorld:
 
         # ---- 任务 + 步态（锁内，只做短时计算）----
         with self.lock:
+            # 摇杆租约到期：客户端带过 ttl 且超过 ttl 没有续租 → 停车。
+            # 无租约（joy_ttl==0，旧客户端/脚本直接注入）不受影响。
+            if (self.joy_ttl and self.joy_ts
+                    and time.time() - self.joy_ts > self.joy_ttl):
+                self.joy = Command()
+                self.joy_ts = 0.0
+                self.joy_ttl = 0.0
             self._acc = getattr(self, "_acc", 0.0) + elapsed
             n = 0
             plan_estop = False

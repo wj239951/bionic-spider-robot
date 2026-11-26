@@ -1,0 +1,98 @@
+{
+  "project": "仿生八足蜘蛛机器人",
+  "report_date": "2026-11-25",
+  "data_sources": [
+    "桌面《软件部分进度说明（只读核查）》(2026-11-25)",
+    "spider/README.md",
+    "docs/评审修复说明.md",
+    "spider/configs/*.yaml",
+    "spider/tests/*.py"
+  ],
+  "data_note": "状态口径：已完成=代码/配置/测试在桌面仿真环境形成闭环（不等于真机已验证）；进行中=主链路可用但真机或可选后端未实现、默认关闭；未开始=实际部署/联调尚未启动。",
+  "conclusion": {
+    "headline": "软件具备进入单舵机/单腿台架联调的条件，不具备直接整机行走的条件",
+    "points": [
+      "桌面/仿真侧软件流程已完整跑通：语法编译、284 项测试、四工况数值自检、Web 接口冒烟全部通过。",
+      "真机侧尚未开始验证：H1-H9 共 9 项实机联调当前 0 项有执行记录；舵机仍是 mock 标定值，模型文件、Pi 依赖与启动路径均未确认。",
+      "不折算单一百分比，按可运行性、测试覆盖、真机接入准备度三个维度分别判断。"
+    ]
+  },
+  "stage": [
+    {
+      "dimension": "软件可运行性",
+      "verdict": "达标（桌面/仿真）",
+      "evidence": "V1-V4 全部退出 0；核心依赖仅 numpy + Pillow；无硬件也能跑完整演示；相机/语音/显示/舵机均有降级路径",
+      "gap": "真机路径未跑；servo_frames=None 说明舵机未接入"
+    },
+    {
+      "dimension": "测试覆盖",
+      "verdict": "有规模，覆盖率未知",
+      "evidence": "19 个测试文件、284 项、31.27 s 全绿；步态/容错/控制/语音/云/记忆/Web/Plan 均有专项测试",
+      "gap": "未安装覆盖率工具，无行/分支覆盖率数字；硬件异常分支主要靠 Mock 与注入"
+    },
+    {
+      "dimension": "真机接入准备度",
+      "verdict": "低 / 尚未开始",
+      "evidence": "H1-H9 为 0/9；servo.yaml 仍是 mock 标定；本机缺 adafruit；models/ 不存在；U 盘路径未确认",
+      "gap": "标定、Pi 依赖、模型部署、systemd/U 盘路径"
+    }
+  ],
+  "stage_summary": "软件「能跑、能演示、能回归」，但「能上真机」还差标定、依赖、模型与部署四类落地工作；当前最合适的下一阶段是单舵机/单腿台架，而不是直接整机行走。",
+  "modules": [
+    {"id": 1, "name": "步态与控制", "status": "done", "status_text": "已完成（仿真级）", "evidence": "gait.py/legs.py/geom.py；gait.yaml cycle 0.50、duty 0.60、stride_max 25mm；--selftest 四工况通过；test_gait 17 项、test_control 13 项", "hardware": "未验证"},
+    {"id": 2, "name": "HAL / 舵机接口", "status": "partial", "status_text": "进行中", "evidence": "Mock/PCA9685 双后端、连续失败降级与 _io_lock；servo.yaml 16 路仍是 620-2380 mock 值；启动日志「PCA9685 初始化失败：No module named adafruit_pca9685」", "hardware": "未验证"},
+    {"id": 3, "name": "感知与视觉（颜色档）", "status": "done", "status_text": "已完成（仿真/离线）", "evidence": "跟踪与单目测距、颜色连通域、四级降级；camera.yaml source: synthetic；README 记录 1.28m 处测距误差 <10%", "hardware": "未验证"},
+    {"id": 4, "name": "感知（ONNX / 远程档）", "status": "partial", "status_text": "进行中（代码就绪、未启用）", "evidence": "perception.yaml backend: color；models/ 目录不存在；.venv 无 onnxruntime/opencv；remote_detector.py 未联调", "hardware": "未验证"},
+    {"id": 5, "name": "语音 ASR / 麦克风", "status": "partial", "status_text": "进行中", "evidence": "speech.yaml asr.backend: text、mic.enabled: false；asr.py 支持 text/sherpa/HttpAsr；mic.py 实现 arecord 采集 + 能量 VAD；models/ 不存在", "hardware": "未验证"},
+    {"id": 6, "name": "语音 TTS", "status": "done", "status_text": "已完成（代码与降级）", "evidence": "piper/sherpa/edge/espeak/null 四后端，auto 按序回退；speech.yaml tts.backend: null；test_tts 13 项", "hardware": "未验证（真实发声）"},
+    {"id": 7, "name": "意图解析", "status": "done", "status_text": "已完成", "evidence": "intent.py 动作+目标+颜色+方向槽位；README 记录 18 条中文指令（含 ASR 错字「向钱走」）全部解析正确", "hardware": "文字通道已验证；真实 ASR 未验证"},
+    {"id": 8, "name": "人物记忆", "status": "done", "status_text": "已完成（软件）", "evidence": "people.py 在线聚类、原子落盘、样本上限、载入失败写 .new；默认只存特征向量不存照片；test_memory 13 项", "hardware": "未验证（真实人脸/相机）"},
+    {"id": 9, "name": "云端 API", "status": "done", "status_text": "已完成（客户端代码）", "evidence": "cloud/api.py OpenAI 兼容 ASR + LLM 意图解析，仅用标准库 urllib，失败返回 None 回落；cloud.enabled: false；test_cloud 13 项", "hardware": "未验证（真实联网/密钥）"},
+    {"id": 10, "name": "Web 控制台", "status": "done", "status_text": "已完成", "evidence": "web.py 提供 /api/state、/api/cmd、/stream、/snapshot、/camera 与 token；test_web.py；Web 冒烟通过", "hardware": "未验证（Pi 局域网/长时运行）"},
+    {"id": 11, "name": "配置与降级策略", "status": "done", "status_text": "已完成", "evidence": "无 PyYAML 时走内置极简解析；视觉四级、语音三档、TTS 四档、舵机双后端均实现；test_degrade、test_p1_regress 42 项", "hardware": "降级路径未在真机触发"},
+    {"id": 12, "name": "测试与仿真", "status": "done", "status_text": "已完成", "evidence": "19 个 test_*.py、284 项测试；sim.py 线程/遥测/双路视频；--selftest/--web/--gif", "hardware": "仿真不涉及真机"},
+    {"id": 13, "name": "离线 NL→Plan", "status": "partial", "status_text": "进行中（P0/P1）", "evidence": "schema.py、backend.py、runner.py、router.py；plan.yaml enabled: false / mode: shadow；test_plan_router 50 项；enforce 路径已实现但默认不启用", "hardware": "未验证（Pi llama-server/GGUF）"},
+    {"id": 14, "name": "真机部署与整机联调", "status": "todo", "status_text": "未开始", "evidence": "deploy/README.md 与 robot.service 仅为配置模板；无 Pi 部署/启动记录；models/、logs/ 不存在；H1-H9 实机验收 0/9", "hardware": "未验证"}
+  ],
+  "verified": [
+    {"id": "V1", "item": "全量语法编译", "cmd": "python -m compileall -q srobot tools run_sim.py tests", "result": "无错误输出", "exit": "0"},
+    {"id": "V2", "item": "全量自动测试", "cmd": "python -m pytest tests -q", "result": "284 passed in 31.27s", "exit": "0"},
+    {"id": "V3", "item": "数值自检", "cmd": "run_sim.py --selftest", "result": "四工况全部通过（见下表）", "exit": "0"},
+    {"id": "V4", "item": "Web 接口冒烟", "cmd": "run_sim.py --web --port 8019 + urllib 请求", "result": "health=ok、指令/急停往返生效、页面正常", "exit": "0"}
+  ],
+  "selftest": [
+    {"case": "正常", "gait": "交替四足", "speed": "0.083 m/s", "bounce": "4.3 mm", "margin": "35.3 mm", "slip": "0"},
+    {"case": "拆 1 条腿（L2）", "gait": "交替四足", "speed": "0.072 m/s", "bounce": "5.5 mm", "margin": "13.3 mm", "slip": "0"},
+    {"case": "同组拆 2 条（L1+L3）", "gait": "波状（自动降级）", "speed": "0.059 m/s", "bounce": "6.2 mm", "margin": "15.4 mm", "slip": "0"},
+    {"case": "异组拆 2 条（L1+R3）", "gait": "波状（自动降级）", "speed": "0.059 m/s", "bounce": "5.1 mm", "margin": "24.5 mm", "slip": "0"}
+  ],
+  "test_stats": [
+    "测试文件：19 个 test_*.py（另有 2 个探针不计入 284 项）",
+    "测试总数：284 项全绿，31.27 s；已知分布 test_plan_router 50、test_p1_regress 42、test_gamepad 19、test_gait 17",
+    "代码规模：srobot/ 36 文件 8429 行；tools/ 8 文件 1151 行；tests/ 21 文件 4908 行；run_sim.py 396 行",
+    "覆盖率：未统计（.venv 无 coverage 工具，未新增依赖）",
+    "环境：Python 3.14.6；核心包 numpy 2.5.5、pillow 13.0.0、pytest 9.2.0；PyYAML/adafruit/onnxruntime 未安装"
+  ],
+  "issues": [
+    {"id": "P-01", "level": "阻塞", "problem": "servo.yaml 16 路行程仍是 --mock 生成的 620-2380 区间，非实测值", "scope": "舵机行程、堵转、整机行走", "state": "未处理；需真机人工微调并 calibrate.py --check"},
+    {"id": "P-02", "level": "阻塞", "problem": "本机 .venv 缺 adafruit-circuitpython-pca9685 / Blinka，PCA9685 后端无法初始化", "scope": "HAL、真机舵机链路", "state": "未安装；Pi 侧是否已装待确认"},
+    {"id": "P-03", "level": "阻塞", "problem": "spider/models/ 不存在：sherpa ASR、piper/sherpa TTS、YOLOv8n ONNX、人脸模型均未落位", "scope": "语音、视觉、人脸记忆只能走降级", "state": "未下载/未部署"},
+    {"id": "P-04", "level": "建议", "problem": "U 盘挂载路径未知，robot.service 固定 WorkingDirectory=/home/pi/BISAI/spider", "scope": "开机自启、模型相对路径、日志落盘", "state": "待确认挂载点"},
+    {"id": "P-05", "level": "建议", "problem": "camera.yaml 仍为 source: synthetic；CSI 需 libcamerify 或改 USB", "scope": "真机视觉、人脸、找物演示", "state": "待选型；代码路径已就绪"},
+    {"id": "P-06", "level": "建议", "problem": "IMU 未接，tilt_deg 为占位 0，倾角保护只有逻辑没有输入", "scope": "安全保护、复杂地形", "state": "未验证；需 IMU 后写入 eng.tilt_deg"},
+    {"id": "P-07", "level": "建议", "problem": "plan.yaml 默认 enabled: false / mode: shadow；Pi 上 llama-server 未验证", "scope": "NL→Plan 不参与主链路", "state": "保持关闭；--plan-mode off 可回滚"},
+    {"id": "P-08", "level": "建议", "problem": "git status 有 6 个未提交修改（servo.yaml、sim.py、web.py、hal/gamepad.py、hal/servo_bridge.py、tools/gamepad.py）", "scope": "版本基线不固定", "state": "待决定是否提交"},
+    {"id": "P-09", "level": "建议", "problem": "文档数字口径不一致：交付清单 58 项、评审修复说明 185 项、README 与实测 284 项", "scope": "汇报、验收、评审引用", "state": "未统一；建议以 284 为准"},
+    {"id": "P-10", "level": "可稍后", "problem": "未统计覆盖率；.venv 无 coverage 工具", "scope": "难以量化测试盲区", "state": "未处理"},
+    {"id": "P-11", "level": "可稍后", "problem": "摇杆 deadman TTL 为 opt-in：旧客户端仍保持「一次 POST 持续运动」", "scope": "网页/手柄安全性", "state": "设计已定；是否全局强制待决策"},
+    {"id": "P-12", "level": "可稍后", "problem": "结构 v3 俯仰轴高度未决，三套结构（v2/CadQuery/fit）并存", "scope": "几何、站高、步态参数", "state": "机械侧待决策；软件暂按 v2"},
+    {"id": "P-13", "level": "可稍后", "problem": "OLED、/dev/input/js0、systemd 下 arecord 释放均未实机验证", "scope": "状态屏、手柄、语音常驻", "state": "不影响主链路；随真机联调补测"}
+  ],
+  "acceptance": {
+    "name": "真机验收 H1-H9",
+    "detail": "相机、sherpa、ONNX、PCA9685、手柄、IMU、远程 UDP、Pi 部署、记忆落盘共 9 项实机联调",
+    "done": 0,
+    "total": 9
+  },
+  "next_stage": "单舵机 / 单腿台架联调（先解决 P-01 标定、P-02 依赖、P-03 模型三项阻塞）"
+}

@@ -82,7 +82,12 @@ class ServoBridge:
       让“急停→回中”在真机上有可测量的响应时间；
     * `apply()`（sim 线程）与 `center()`（Web 线程）对总线的写用 `_io_lock` 串行；
       apply 拿到锁后二次检查急停/保持窗口，避免回中之后被 in-flight 的关节角覆盖。
+    * 连续 `FAULT_STREAK_LIMIT` 帧写入失败 → 主动 disable 全通道并停发：
+      I2C 掉线时继续写只会让舵机保持旧 PWM 持续堵转发热。`center()` 全部成功即自愈。
     """
+
+    # 连续失败多少帧后停发。apply 抽稀到 50 Hz，10 帧 = 200 ms。
+    FAULT_STREAK_LIMIT = 10
 
     def __init__(self, bus, calibration: ServoCalibration, rate: float = 50.0,
                  estop_hold_ms: float = 200.0):
@@ -96,6 +101,9 @@ class ServoBridge:
         self.errors = 0
         self.last_error = ""
         self._t = 0.0
+        self._err_streak = 0                  # 连续失败帧数（成功一帧即清零）
+        self.disabled = False                 # 连续失败后主动停发，等 center() 自愈
+        self.on_fault = None                  # 可选回调：参数为一条中文描述
 
     # ------------------------------------------------------------------ 对外
     def apply(self, eng, dt: float = 0.005) -> None:
@@ -105,6 +113,8 @@ class ServoBridge:
         """
         if getattr(eng, "estop", False) or time.time() < self._hold_until:
             return                          # 急停/保持窗口内：保持中位，不再下发关节角
+        if self.disabled:
+            return                          # 连续写失败后已主动停发，等 center() 成功自愈
         self._t += dt
         if self._t < 1.0 / self.rate:
             return
@@ -125,28 +135,59 @@ class ServoBridge:
                     if pitch is not None:
                         self.bus.set_pulse(pitch.channel, _angle_to_us(pitch, rt.joints.theta2))
                 self.frames += 1
+                self._err_streak = 0
         except Exception as exc:              # 总线异常不能杀死控制回路
             self.errors += 1
             self.last_error = str(exc)
+            self._err_streak += 1
+            if self._err_streak >= self.FAULT_STREAK_LIMIT and not self.disabled:
+                # 连续失败：继续按旧姿态写只会让舵机堵转发热，主动关断输出并上报
+                self.disabled = True
+                self._disable_all()
+                if self.on_fault is not None:
+                    try:
+                        self.on_fault("舵机总线连续 %d 帧写入失败，已停发输出（%s）"
+                                      % (self._err_streak, exc))
+                    except Exception:
+                        pass
+
+    def _disable_all(self) -> None:
+        """关断全部通道输出（尽力而为）：总线已经不健康，关断失败只能忽略。"""
+        with self._io_lock:
+            for ch in self.cal.channels.values():
+                try:
+                    self.bus.disable(ch.channel)
+                except Exception:
+                    pass
 
     def center(self) -> None:
         """急停/收腿：所有通道回中位（安全位），并在 estop_hold 窗口内保持。"""
         self._hold_until = time.time() + self.estop_hold   # 中断/异常退出兜底：逐路异常由循环后重设覆盖
+        fails = 0
         with self._io_lock:                   # 与 apply() 的关节角写入串行
             for ch in self.cal.channels.values():
                 try:
                     self.bus.set_pulse(ch.channel, ch.center_us)
                 except Exception as exc:
+                    fails += 1
                     self.errors += 1
                     self.last_error = str(exc)
             # 从最后一路写完起算：I2C 慢于 estop_hold 时也不会“刚写完就过期”
             self._hold_until = time.time() + self.estop_hold
+        if fails == 0:
+            # 回中全通说明总线已恢复：允许下一帧重新开始下发
+            self._err_streak = 0
+            self.disabled = False
+        else:
+            self._err_streak += fails
 
     def stats(self) -> Dict:
         return {"frames": self.frames, "errors": self.errors,
                 "rate": self.rate, "channels": len(self.cal.channels),
                 "estop_hold_ms": round(self.estop_hold * 1000.0, 0),
                 "holding": time.time() < self._hold_until,
+                "disabled": self.disabled,
+                "err_streak": self._err_streak,
                 "error": self.last_error}
 
 

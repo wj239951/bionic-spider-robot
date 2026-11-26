@@ -36,6 +36,19 @@ def post(url: str, body: dict) -> bool:
         return False
 
 
+def get_state(base: str, timeout: float = 1.5) -> dict:
+    """读机器人侧遥测；失败返回空字典（网络断了就按“未知”处理）。
+
+    手柄侧的 latched_estop 必须与机器人真值对齐：否则网页/语音急停后，
+    B 键因为本地以为“没锁存”而永远发不出 clear_estop。
+    """
+    try:
+        with urllib.request.urlopen(base.rstrip("/") + "/api/state", timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8")) or {}
+    except Exception:
+        return {}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--list", action="store_true", help="列出已识别的手柄")
@@ -101,35 +114,56 @@ def main() -> int:
         return 0
 
     print("遥控已连接：%s   按 A 急停，B 解除，X 恢复故障腿" % args.robot)
+    base = args.robot.rstrip("/")
     prev_estop = False
-    latched_estop = False          # 机器人侧急停锁存（收到应答后更新）
+    latched_estop = False          # 机器人侧急停锁存：周期从 /api/state 同步
     last_post = 0.0
     last_sent = None
+    last_sync = 0.0
+    last_beat = 0.0
     try:
         while True:
             r = rd.read()
             if not r:
+                if not getattr(rd, "available", True):
+                    # 手柄被拔掉：必须显式停车，否则机器人会按最后速度一直走
+                    post(url, {"vx": 0, "vy": 0, "wz": 0, "joy_stop": True})
+                    print("\n[警告] 手柄断开（%s），已发送停车" % rd.name)
+                    break
                 time.sleep(0.05)
                 continue
             axes, btns = r
+            now = time.time()
+            # 每 2 s 同步一次锁存真值：网页/语音急停后，手柄 B 键也能解除
+            if now - last_sync >= 2.0:
+                last_sync = now
+                st_robot = get_state(base)
+                if isinstance(st_robot.get("task"), dict):
+                    latched_estop = bool(st_robot["task"].get("estop"))
             st = map_state(axes, btns, args.max_vx, args.max_vy, args.max_wz,
                            prev_estop, latched_estop)
-            now = time.time()
             if now - last_post >= 1.0 / args.hz:
                 last_post = now
                 if st.estop and not prev_estop:
-                    post(url, {"estop": True})
+                    if post(url, {"estop": True}):
+                        latched_estop = True
                     print("  [急停]")
                 elif st.request == "clear_estop":
-                    post(url, {"estop": False})
+                    if post(url, {"estop": False}):
+                        latched_estop = False
                     print("  [解除急停]")
                 elif st.request == "clear_faults":
                     post(url, {"clear_faults": True})
                     print("  [恢复故障腿]")
-                payload = st.payload()
-                if payload != last_sent:
+                payload = dict(st.payload())
+                moving = abs(st.vx) + abs(st.vy) + abs(st.wz) > 1e-3
+                if moving:
+                    # 运动指令带 0.5 s 租约：手柄拔掉/本进程被杀时机器人自动停
+                    payload["ttl"] = 0.5
+                if payload != last_sent or (moving and now - last_beat >= 0.25):
                     post(url, payload)
                     last_sent = payload
+                    last_beat = now
             prev_estop = st.estop
             time.sleep(0.005)
     except KeyboardInterrupt:
