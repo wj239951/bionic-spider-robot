@@ -10,14 +10,34 @@
 """
 from __future__ import annotations
 
+import ipaddress
 import json
+import logging
+import os
+import ssl
+import subprocess
+import tempfile
 import threading
 import time
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Callable, Dict
 from urllib.parse import parse_qs, urlparse
 
 from .sim import SimWorld
+
+_log = logging.getLogger("srobot.web")
+_TOKEN_PLACEHOLDER = "change-me-before-use"
+
+
+def _is_loopback(host: str) -> bool:
+    host = str(host or "").strip().strip("[]")
+    if host in ("localhost", "::1"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
 
 PAGE = r"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
@@ -207,22 +227,98 @@ class Handler(BaseHTTPRequestHandler):
     world: SimWorld = None  # type: ignore
     token: str = ""         # --token 启用后，/api/* 与 MJPEG 都需要正确 token
     _stream_lock = threading.Lock()
+    _cam_lock = threading.Lock()
+    _camera_sem = threading.BoundedSemaphore(1)
+    _camera_cache = None    # (monotonic_ts, jpeg_bytes)
     active_streams = 0      # 并发 MJPEG 上限（评审 P2-6：避免每客户端无限推流）
+    timeout = 10            # 请求头/请求体读取超时，缓解 Slowloris
 
     protocol_version = "HTTP/1.1"
 
-    def log_message(self, fmt, *args):  # 静音访问日志
-        pass
+    def setup(self):
+        super().setup()
+        try:
+            self.connection.settimeout(self.timeout)
+        except OSError:
+            pass
+
+    def log_message(self, fmt, *args):  # 记审计日志，但不记录 token
+        try:
+            msg = fmt % args
+        except Exception:
+            msg = str(fmt)
+        if "token=" in msg:
+            msg = msg.split("token=", 1)[0] + "token=<redacted>"
+        _log.info("%s %s", self.client_address[0], msg[:300])
 
     # ---------------------------------------------------------------- 鉴权
-    def _auth_ok(self) -> bool:
+    def _cookie_token(self) -> str:
+        try:
+            jar = SimpleCookie(self.headers.get("Cookie") or "")
+            m = jar.get("spider_session")
+            return m.value if m else ""
+        except Exception:
+            return ""
+
+    def _token_matches(self, value: str) -> bool:
+        tok = getattr(self.__class__, "token", "") or ""
+        return bool(tok) and value == tok
+
+    def _auth_ok(self, allow_query: bool = False) -> bool:
         tok = getattr(self.__class__, "token", "") or ""
         if not tok:
             return True
         if (self.headers.get("X-Auth-Token") or "") == tok:
             return True
+        if self._cookie_token() == tok:
+            return True
+        if not allow_query:
+            return False
+        # 查询参数只用于一次性的页面引导；后续请求使用 HttpOnly Cookie。
         query = parse_qs(urlparse(self.path).query).get("token", [""])[0]
         return query == tok
+
+    def _host_ok(self) -> bool:
+        """拒绝域名 Host（缓解 DNS rebinding）；允许回环/任意 IP/显式白名单。"""
+        raw = (self.headers.get("Host") or "").strip()
+        if not raw:
+            return False
+        host = raw.rsplit(":", 1)[0].strip("[]") if not raw.startswith("[") else raw[1:raw.find("]")]
+        allow = {x.strip().lower() for x in
+                 os.environ.get("SROBOT_ALLOWED_HOSTS", "").split(",") if x.strip()}
+        if host.lower() in allow or host.lower() == "localhost":
+            return True
+        if host.lower().endswith(".local"):
+            return True
+        try:
+            ipaddress.ip_address(host)
+            return True
+        except ValueError:
+            return False
+
+    def _origin_ok(self) -> bool:
+        origin = (self.headers.get("Origin") or "").strip().rstrip("/")
+        if not origin:
+            return True                 # 非浏览器客户端
+        host = (self.headers.get("Host") or "").strip()
+        return origin in ("http://" + host, "https://" + host)
+
+    def _content_type_ok(self) -> bool:
+        ctype = (self.headers.get("Content-Type") or "").lower().strip()
+        # 没有 Content-Type 的旧脚本继续兼容；浏览器表单/文本请求会被拒绝。
+        return (not ctype) or ctype.startswith("application/json")
+
+    def _motion_requires_ttl(self, payload: Dict) -> bool:
+        if _is_loopback(self.client_address[0]):
+            return False
+        if not any(k in payload for k in ("vx", "vy", "wz")):
+            return False
+        if "ttl" not in payload:
+            return True
+        try:
+            return float(payload["ttl"]) <= 0
+        except (TypeError, ValueError):
+            return True
 
     def _unauthorized(self) -> None:
         self._fail(401, "unauthorized")
@@ -246,19 +342,52 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        # 基础安全响应头：禁止被第三方页面嵌入，并收紧 MIME/Referer。
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'self'; img-src 'self' data:; "
+                         "style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; "
+                         "frame-ancestors 'none'")
         self.end_headers()
         self.wfile.write(body)
 
     def do_GET(self):
+        if not self._host_ok():
+            self._fail(400, "bad host")
+            return
         path = urlparse(self.path).path
-        if path == "/api/state" or path.startswith("/stream") or path == "/snapshot":
-            if not self._auth_ok():
+        # 一次性令牌只用于页面引导：校验通过后换成 HttpOnly/SameSite Cookie，
+        # 后续图片/流/API 不再把 token 放在 URL 里。
+        if path == "/" and (getattr(self.__class__, "token", "") or ""):
+            q = parse_qs(urlparse(self.path).query).get("token", [""])[0]
+            if q:
+                if not self._token_matches(q):
+                    self._unauthorized()
+                    return
+                jar = SimpleCookie()
+                jar["spider_session"] = q
+                jar["spider_session"]["httponly"] = True
+                jar["spider_session"]["samesite"] = "Strict"
+                jar["spider_session"]["path"] = "/"
+                self.send_response(302)
+                self.send_header("Location", "/")
+                self.send_header("Set-Cookie", jar.output(header="").strip())
+                self.send_header("Content-Length", "0")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                return
+        if path == "/api/state" or path.startswith("/stream") or path in ("/snapshot", "/camera"):
+            if not self._auth_ok(allow_query=False):
                 self._unauthorized()
                 return
         if path == "/":
             self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
         elif path == "/api/state":
-            self._send(200, json.dumps(self.world.state(), ensure_ascii=False).encode("utf-8"))
+            self._send(200, json.dumps(
+                self.world.state(redact_faces=True, redact_sensitive=True),
+                ensure_ascii=False).encode("utf-8"))
         elif path == "/stream":
             self._stream(self.world.hub)
         elif path == "/stream_cam":
@@ -269,15 +398,29 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(503, b'{"error":"no frame"}')
             else:
                 self._send(200, jpeg, "image/jpeg")
+        elif path == "/camera":
+            self._camera_snapshot()
         else:
             self._send(404, b'{"error":"not found"}')
 
     def do_POST(self):
+        if not self._host_ok():
+            self._fail(400, "bad host")
+            return
+        if not self._origin_ok():
+            self._fail(403, "bad origin")
+            return
+        # 浏览器/非回环客户端强制 JSON；回环上的旧脚本保留无 Content-Type 兼容。
+        if (self.headers.get("Origin") or
+                not _is_loopback(self.client_address[0])) and not self._content_type_ok():
+            self._fail(415, "unsupported media type")
+            return
         path = urlparse(self.path).path
         if path != "/api/cmd":
             self._send(404, b'{"error":"not found"}')
             return
-        if not self._auth_ok():
+        # 控制请求只接受请求头令牌，避免 ?token= 出现在 URL/Referer 日志里。
+        if not self._auth_ok(allow_query=False):
             self._unauthorized()
             return
         # 入参校验（评审 P1-11）：缺长度 / 坏 Content-Length / 超大 body / 坏 JSON
@@ -302,15 +445,79 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             self._fail(400, "bad json")
             return
+        # 远程客户端发运动指令必须带短期 TTL；本地脚本/回归测试保持旧兼容。
+        if self._motion_requires_ttl(payload):
+            self._fail(400, "ttl required for remote motion commands")
+            return
         try:
             res = self.world.apply(payload)
         except ValueError as exc:
             self._fail(400, str(exc))
             return
-        except Exception as exc:                      # 兜底：不让 handler 栈刷屏
-            self._fail(500, "internal: %s" % exc)
+        except Exception:
+            _log.exception("internal error while applying command")
+            self._fail(500, "internal error")
             return
         self._send(200, json.dumps(res, ensure_ascii=False).encode("utf-8"))
+
+    def _capture_camera_jpeg(self):
+        """用 rpicam-still 抓一张真实摄像头 JPEG（不依赖 picamera2 Python 包）。
+
+        Pi 5 + IMX219 已验证可用；开发机没有该命令时返回 None，由调用方回退到
+        /snapshot 的合成/CSI 帧，因此 Windows 上页面也不会坏。
+        """
+        exe = None
+        for cand in ("/usr/bin/rpicam-still", "/usr/bin/libcamera-still"):
+            if os.path.exists(cand):
+                exe = cand
+                break
+        if exe is None:
+            return None
+        with self.__class__._cam_lock:
+            fd, path = tempfile.mkstemp(prefix="spider_cam_", suffix=".jpg")
+            os.close(fd)
+            try:
+                subprocess.run(
+                    [exe, "-n", "-t", "200", "--width", "640", "--height", "480", "-o", path],
+                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    timeout=8,
+                )
+                with open(path, "rb") as f:
+                    data = f.read()
+                return data or None
+            except Exception:
+                return None
+            finally:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+
+    def _camera_snapshot(self):
+        cls = self.__class__
+        now = time.monotonic()
+        cache = cls._camera_cache
+        if cache and now - cache[0] <= 1.0:
+            self._send(200, cache[1], "image/jpeg")
+            return
+        # 只允许一个真实抓拍在途；排队请求直接 503，避免线程/相机被拖垮。
+        if not cls._camera_sem.acquire(blocking=False):
+            self._fail(503, "camera busy")
+            return
+        try:
+            data = self._capture_camera_jpeg()
+            if data:
+                cls._camera_cache = (time.monotonic(), data)
+        finally:
+            cls._camera_sem.release()
+        if data:
+            self._send(200, data, "image/jpeg")
+            return
+        seq, jpeg = self.world.hub_cam.wait(-1, timeout=1.0)
+        if jpeg is None:
+            self._fail(503, "camera unavailable")
+        else:
+            self._send(200, jpeg, "image/jpeg")
 
     def _stream(self, hub):
         cls = self.__class__
@@ -329,6 +536,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         seq = -1
         try:
@@ -354,6 +564,40 @@ class QuietServer(ThreadingHTTPServer):
 
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 16
+    max_active_requests = 32
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._active = 0
+        self._active_lock = threading.Lock()
+
+    def process_request(self, request, client_address):
+        with self._active_lock:
+            if self._active >= self.max_active_requests:
+                try:
+                    request.sendall(
+                        b"HTTP/1.1 503 Service Unavailable\r\n"
+                        b"Content-Length: 0\r\nConnection: close\r\n\r\n")
+                except OSError:
+                    pass
+                finally:
+                    self.shutdown_request(request)
+                return
+            self._active += 1
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            with self._active_lock:
+                self._active -= 1
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            with self._active_lock:
+                self._active -= 1
 
     def handle_error(self, request, client_address):  # noqa: D401
         import sys
@@ -365,9 +609,18 @@ class QuietServer(ThreadingHTTPServer):
 
 
 def serve(world: SimWorld, host="127.0.0.1", port=8000, token: str = "") -> ThreadingHTTPServer:
+    if not _is_loopback(host) and (not token or token == _TOKEN_PLACEHOLDER):
+        raise ValueError("非回环监听必须提供强随机 token，拒绝启动")
     handler = type("BoundHandler", (Handler,), {"world": world, "token": token or ""})
     httpd = QuietServer((host, port), handler)
     httpd.daemon_threads = True
+    # 可选 TLS：设置证书/私钥后直接提供 HTTPS，不依赖明文反向代理。
+    cert = os.environ.get("SROBOT_TLS_CERT", "")
+    key = os.environ.get("SROBOT_TLS_KEY", "")
+    if cert and key:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cert, key)
+        httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
     return httpd
 
 

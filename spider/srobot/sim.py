@@ -82,6 +82,8 @@ class SimWorld:
                  task_cfg: Optional[TaskConfig] = None,
                  objects: Optional[List[SceneObject]] = None,
                  remote_port: Optional[int] = None,
+                 remote_host: str = "127.0.0.1",
+                 remote_secret: str = "",
                  perception_cfg: Optional[Dict] = None,
                  speech_cfg: Optional[Dict] = None,
                  face_cfg: Optional[Dict] = None,
@@ -145,8 +147,9 @@ class SimWorld:
         self.remote: Optional[RemoteTargetSource] = None
         if remote_port:
             try:
-                self.remote = RemoteTargetSource(int(remote_port))
-            except OSError:
+                self.remote = RemoteTargetSource(
+                    int(remote_port), host=remote_host, secret=remote_secret)
+            except (OSError, ValueError):
                 self.remote = None
         # ONNX 后端时把 pipeline 作为 level-2 通道上报，否则遥测永远显示“本地颜色”
         onnx_fn = None
@@ -467,7 +470,7 @@ class SimWorld:
             health = self.health      # 回中失败会把 health 置 degraded，这里取最新值
         return {"ok": True, "estop": estop, "health": health}
 
-    def state(self) -> Dict:
+    def state(self, redact_faces: bool = False, redact_sensitive: bool = False) -> Dict:
         with self.lock:
             tel = self.eng.telemetry()
             tel["fps"] = round(self._frames / max(1e-3, time.time() - self._t0), 1)
@@ -480,7 +483,12 @@ class SimWorld:
                           "fallback": bool(self.cam_fallback),
                           "misses": self.camera_misses}
             tel["perception"] = self.router.telemetry()
-            tel["faces"] = [f.as_dict() for f in self.faces]
+            # HTTP 遥测按最小必要披露；本地测试/内部调用保留完整结构。
+            if redact_faces:
+                tel["faces"] = [{"box": list(f.box), "score": round(float(f.score), 3)}
+                                for f in self.faces]
+            else:
+                tel["faces"] = [f.as_dict() for f in self.faces]
             tel["face"] = {"detector": self.face_det.name,
                            "recognizer": self.recognizer.stats() if self.recognizer else None,
                            "memory": self.memory.stats() if self.memory is not None else None}
@@ -491,7 +499,10 @@ class SimWorld:
                              "cloud": self.cloud.stats()}
             tel["health"] = self.health
             tel["margin_stopped"] = self._margin_stopped
-            tel["errors"] = list(self.errors[-5:])
+            if redact_sensitive:
+                tel["errors"] = ["internal error"] if self.errors else []
+            else:
+                tel["errors"] = list(self.errors[-5:])
             tel["servo"] = self.servo.stats() if self.servo is not None else None
             tel["plan"] = self.plan_router.telemetry()
             return tel

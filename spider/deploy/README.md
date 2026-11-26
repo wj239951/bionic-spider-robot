@@ -29,15 +29,16 @@ Pi 5 广播自己的 WiFi，手机/笔记本直连它：
 
 ```bash
 # NetworkManager 一行开热点（Bookworm）
-sudo nmcli device wifi hotspot ifname wlan0 ssid spider password "12345678"
-# 连上后浏览器打开 http://10.42.0.1:8000
+# 不要使用 12345678；先生成强密码替换 <强密码>
+sudo nmcli device wifi hotspot ifname wlan0 ssid spider password "<强密码>"
+# 连上后浏览器打开 http://10.42.0.1:8000/?token=<强随机令牌>
 ```
 
 要做成开机自动开热点：
 
 ```bash
 sudo nmcli connection add type wifi ifname wlan0 con-name spider-ap autoconnect yes \
-     ssid spider wifi-sec.key-mgmt wpa-psk wifi-sec.psk "12345678" \
+     ssid spider wifi-sec.key-mgmt wpa-psk wifi-sec.psk "<强密码>" \
      ipv4.method shared ipv4.addresses 10.42.0.1/24
 ```
 

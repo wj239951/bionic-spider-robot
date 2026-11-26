@@ -20,9 +20,22 @@ import time
 import urllib.error
 import urllib.request
 from typing import Callable, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
 
 # 意图的固定字段（与 speech/intent.py 的 Intent 对齐），供大模型按 schema 输出
 INTENT_FIELDS = ("action", "target", "color", "direction", "speed_scale")
+
+
+def _https_or_local(url: str) -> str:
+    """云端点只接受 HTTPS 或显式本地回环，拒绝 file:/http 外发。"""
+    if not url:
+        return ""
+    p = urlparse(url)
+    if p.scheme == "https":
+        return url
+    if p.scheme == "http" and p.hostname in ("127.0.0.1", "localhost", "::1"):
+        return url
+    return ""
 
 
 def wav_bytes(pcm: bytes, rate: int = 16000, channels: int = 1, width: int = 2) -> bytes:
@@ -80,8 +93,8 @@ class CloudApi:
         self.api_key = str(cfg.get("api_key", "") or ""
                            or os.environ.get("SROBOT_CLOUD_API_KEY", "")
                            or os.environ.get("OPENAI_API_KEY", ""))
-        self.asr_url = str(cfg.get("asr_url", "") or "")
-        self.llm_url = str(cfg.get("llm_url", "") or "")
+        self.asr_url = _https_or_local(str(cfg.get("asr_url", "") or ""))
+        self.llm_url = _https_or_local(str(cfg.get("llm_url", "") or ""))
         self.asr_model = str(cfg.get("asr_model", "whisper-1"))
         self.llm_model = str(cfg.get("llm_model", "deepseek-chat"))
         self.timeout = float(cfg.get("timeout", 8.0))

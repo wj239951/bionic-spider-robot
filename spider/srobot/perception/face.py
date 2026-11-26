@@ -175,13 +175,23 @@ class FaceGallery:
         """原子写（先 .tmp 再 replace）；旧档读失败时写 .new 并返回实际路径。"""
         if not self.path:
             return ""
-        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+        os.makedirs(os.path.dirname(self.path) or ".", mode=0o700, exist_ok=True)
+        try:
+            os.chmod(os.path.dirname(self.path) or ".", 0o700)
+        except OSError:
+            pass
         target = self.path + ".new" if self.load_failed else self.path
         tmp = target + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
+        # 人脸特征属于生物特征数据：显式 0600，避免同机其他用户读取。
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump({"threshold": self.threshold, "faces": self.items}, f,
                       ensure_ascii=False, indent=1)
         os.replace(tmp, target)
+        try:
+            os.chmod(target, 0o600)
+        except OSError:
+            pass
         return target
 
     def add(self, name: str, emb: Sequence[float], note: str = "") -> None:

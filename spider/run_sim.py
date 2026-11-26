@@ -282,6 +282,10 @@ def main() -> int:
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--remote-port", type=int, default=None,
                     help="接收笔记本检测结果的 UDP 端口（降级链第一档）")
+    ap.add_argument("--remote-host", default=os.environ.get("SROBOT_REMOTE_HOST", "127.0.0.1"),
+                    help="远程 UDP 监听地址；默认仅回环，局域网需显式指定并配置 secret")
+    ap.add_argument("--remote-secret", default=os.environ.get("SROBOT_REMOTE_SECRET", ""),
+                    help="远程 UDP 的 HMAC 共享密钥（非回环监听必填）")
     ap.add_argument("--speech", dest="speech", action="store_true", default=None,
                     help="强制启用麦克风采集（覆盖 configs/speech.yaml 里的 mic.enabled）")
     ap.add_argument("--no-speech", dest="speech", action="store_false",
@@ -296,13 +300,18 @@ def main() -> int:
                     help="启动时不念自己的 IP（默认会念，方便没屏幕时找地址）")
     args = ap.parse_args()
 
-    # 安全提示：对局域网开放且无 token（或仍是部署单元默认占位串）时明确告警
+    # 对局域网开放时必须显式提供强随机 token；否则失败关闭，不能只告警继续跑。
     if args.web and args.host not in ("127.0.0.1", "localhost", "::1"):
         if not args.token:
-            print("[安全] --host %s 但未设置 --token：同网段任意主机可控制机器人" % args.host,
-                  flush=True)
-        elif args.token == "change-me-before-use":
-            print("[安全] token 仍是部署单元默认占位串，请改成随机串", flush=True)
+            print("[安全] 非回环监听但未设置 token，拒绝启动", flush=True)
+            return 2
+        if args.token == "change-me-before-use":
+            print("[安全] token 仍是部署单元默认占位串，拒绝启动", flush=True)
+            return 2
+    if (args.remote_port and args.remote_host not in
+            ("127.0.0.1", "localhost", "::1") and not args.remote_secret):
+        print("[安全] 远程 UDP 非回环监听必须配置 --remote-secret，拒绝启动", flush=True)
+        return 2
 
     if args.selftest:
         return selftest()
@@ -329,6 +338,8 @@ def main() -> int:
                 # PCA9685 起不来时不能让整个控制台起不来：仿真仍然可看
                 print("[舵机] 未接入：%s（仿真照常运行，不输出到真机）" % exc, flush=True)
         world = SimWorld(robot, cfg, remote_port=args.remote_port,
+                         remote_host=args.remote_host,
+                         remote_secret=args.remote_secret,
                          task_cfg=TaskConfig.from_dict(task_side) if task_side else None,
                          perception_cfg=load_side_cfg("perception"),
                          speech_cfg=apply_speech_flag(load_side_cfg("speech"), args.speech),
@@ -345,7 +356,8 @@ def main() -> int:
         httpd = web.serve_forever(world, args.host, args.port, token=args.token)
         print("控制台已启动： http://127.0.0.1:%d  （--host 0.0.0.0 时局域网可访问）" % args.port, flush=True)
         if args.remote_port:
-            print("感知降级已启用：监听 UDP %d（笔记本端跑 tools/remote_detector.py）" % args.remote_port, flush=True)
+            print("感知降级已启用：监听 UDP %s:%d（笔记本端跑 tools/remote_detector.py）"
+                  % (args.remote_host, args.remote_port), flush=True)
         dcfg = load_side_cfg("display")
         if args.display is not None:
             dcfg = dict(dcfg or {})

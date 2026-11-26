@@ -20,7 +20,7 @@ sherpa-onnx==2.0.1         # 离线中文流式识别
 
 # ---------- 可选：手柄桥接（tools/gamepad.py） ----------
 # Python 3.14 上经典 pygame 无轮子，用 pygame-ce（提供同名 pygame 模块）：
-pygame-ce>=2.5.5           # 笔记本读手柄；树莓派 --js0 模式零依赖，不需要它
+pygame-ce==2.5.8           # 笔记本读手柄；树莓派 --js0 模式零依赖，不需要它
 
 # ---------- 仅树莓派真机 ----------
 # adafruit-blinka>=8.30

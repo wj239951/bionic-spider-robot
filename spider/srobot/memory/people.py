@@ -125,13 +125,23 @@ class PeopleMemory:
         target = (self.path + ".new") if side else self.path
         try:
             d = os.path.dirname(os.path.abspath(target))
-            os.makedirs(d or ".", exist_ok=True)
+            os.makedirs(d or ".", mode=0o700, exist_ok=True)
+            try:
+                os.chmod(d or ".", 0o700)
+            except OSError:
+                pass
             tmp = target + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
+            # 人物档案含姓名/互动记录：显式 0600，不依赖默认 umask。
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump({"version": 1, "match_threshold": self.match_threshold,
                            "people": [p.as_dict() for p in self.people.values()]},
                           f, ensure_ascii=False)
             os.replace(tmp, target)          # 原子替换
+            try:
+                os.chmod(target, 0o600)
+            except OSError:
+                pass
             if side:
                 self.error = "记忆载入失败，新数据写入 %s（原档案未被覆盖）" % target
                 return False

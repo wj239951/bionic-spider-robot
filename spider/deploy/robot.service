@@ -7,7 +7,8 @@
 # 看日志：
 #   journalctl -u robot -f
 #
-# 说明：--web 起网页控制台（默认 8000）；--speech 打开麦克风采集。
+# 说明：--web 起网页控制台（默认 8000）。语音默认关闭；确需语音时
+# 必须在受控场景显式加 --speech，或改用物理按键/唤醒词等授权方式。
 # 没有麦克风时采集环会自动禁用并打日志，不影响走路。
 
 [Unit]
@@ -19,15 +20,19 @@ Wants=network-online.target
 Type=simple
 User=pi
 WorkingDirectory=/home/pi/BISAI/spider
+# 运行期个人数据/日志默认仅服务用户可读（配合应用的 0600/0700）
+UMask=0077
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONIOENCODING=utf-8
-# 局域网部署必须带令牌（评审 S3）：不设 token 时 --host 0.0.0.0 等于对同网段
-# 完全开放 /api/cmd（可远程急停/断腿/复位）。部署前务必改成随机串并同步给操作者。
-Environment=SROBOT_WEB_TOKEN=change-me-before-use
-# 静音时也更省电：让 CPU 调度偏保守（可选）
-# 真机演示需要手机/笔记本从局域网访问 → 显式 --host 0.0.0.0；
-# 令牌来自上面的 SROBOT_WEB_TOKEN，访问 http://<IP>:8000/?token=<串>
-ExecStart=/home/pi/BISAI/spider/.venv/bin/python run_sim.py --web --host 0.0.0.0 --speech --port 8000 --token ${SROBOT_WEB_TOKEN}
+# 安全默认：只监听回环。需要局域网访问时，在 /etc/spider/robot.env 写：
+#   SROBOT_WEB_HOST=0.0.0.0
+#   SROBOT_WEB_TOKEN=<至少 256 位随机串>
+# 不要把这些值写进仓库或 systemd 参数；EnvironmentFile 权限应为 0600。
+Environment=SROBOT_WEB_HOST=127.0.0.1
+Environment=SROBOT_WEB_TOKEN=
+EnvironmentFile=-/etc/spider/robot.env
+# 不再默认开启 --speech：公共/局域网环境下语音控制必须显式授权后再启用。
+ExecStart=/home/pi/BISAI/spider/.venv/bin/python run_sim.py --web --host ${SROBOT_WEB_HOST} --port 8000 --token=${SROBOT_WEB_TOKEN}
 Restart=on-failure
 RestartSec=3
 # 舵机/声卡/I2C 需要这些组权限

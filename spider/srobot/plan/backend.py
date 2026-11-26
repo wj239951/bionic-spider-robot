@@ -118,10 +118,10 @@ class TransformersBackend(BaseBackend):
             cuda = bool(torch.cuda.is_available())
             dtype = torch.bfloat16 if cuda else torch.float32
             self._tok = AutoTokenizer.from_pretrained(self.adapter or self.base_model,
-                                                      trust_remote_code=True)
+                                                      trust_remote_code=False)
             base = AutoModelForCausalLM.from_pretrained(
                 self.base_model, torch_dtype=dtype,
-                device_map="auto" if cuda else None, trust_remote_code=True)
+                device_map="auto" if cuda else None, trust_remote_code=False)
             self._model = PeftModel.from_pretrained(base, self.adapter) if self.adapter else base
             if not cuda:
                 self._model = self._model.to("cpu")

@@ -13,6 +13,9 @@
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
+import ipaddress
 import json
 import math
 import socket
@@ -27,13 +30,36 @@ from ..log import get_logger
 LEVELS = {1: "远程模型", 2: "本地模型", 3: "本地颜色", 0: "无视觉"}
 
 
+def _is_loopback(host: str) -> bool:
+    host = str(host or "").strip().strip("[]")
+    if host in ("localhost", "::1"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _sign_payload(msg: Dict, secret: str) -> str:
+    """对除 sig 外的字段做规范化 HMAC-SHA256。"""
+    body = {k: v for k, v in msg.items() if k != "sig"}
+    raw = json.dumps(body, ensure_ascii=False, sort_keys=True,
+                     separators=(",", ":")).encode("utf-8")
+    return hmac.new(secret.encode("utf-8"), raw, hashlib.sha256).hexdigest()
+
+
+
 # ---------------------------------------------------------------- 远程目标源
 class RemoteTargetSource:
     """监听 UDP 端口，接收笔记本算完的目标列表。"""
 
-    def __init__(self, port: int = 9101, timeout: float = 1.2, host: str = "0.0.0.0"):
+    def __init__(self, port: int = 9101, timeout: float = 1.2,
+                 host: str = "127.0.0.1", secret: str = ""):
+        if not _is_loopback(host) and not secret:
+            raise ValueError("远程 UDP 非回环监听必须配置 HMAC secret")
         self.port = port
         self.timeout = timeout
+        self.secret = str(secret or "")
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.sock.bind((host, port))
@@ -58,6 +84,13 @@ class RemoteTargetSource:
                 break
             try:
                 msg = json.loads(data.decode("utf-8"))
+                if not isinstance(msg, dict):
+                    raise ValueError("message must be object")
+                if self.secret:
+                    sig = msg.get("sig")
+                    if not isinstance(sig, str) or not hmac.compare_digest(
+                            sig, _sign_payload(msg, self.secret)):
+                        raise ValueError("bad HMAC")
                 self._targets = [_to_target(t) for t in msg.get("targets", [])]
                 self._last = time.time()
                 self._recv_count += 1
@@ -106,7 +139,8 @@ def _to_target(d: Dict) -> Target:
                   bearing=math.radians(_num(d.get("bearing_deg", 0.0), "bearing_deg")))
 
 
-def pack_targets(targets: List[Target], extra: Optional[Dict] = None) -> bytes:
+def pack_targets(targets: List[Target], extra: Optional[Dict] = None,
+                 secret: str = "") -> bytes:
     msg = {"ts": time.time(), "targets": [
         {"id": t.tid, "cls": t.cls_name, "color": t.color, "conf": t.conf,
          "box": list(t.box),
@@ -114,6 +148,8 @@ def pack_targets(targets: List[Target], extra: Optional[Dict] = None) -> bytes:
          "bearing_deg": round(math.degrees(t.bearing), 2)} for t in targets]}
     if extra:
         msg.update(extra)
+    if secret:
+        msg["sig"] = _sign_payload(msg, secret)
     return json.dumps(msg, ensure_ascii=False).encode("utf-8")
 
 

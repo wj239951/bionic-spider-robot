@@ -43,12 +43,18 @@ def main() -> int:
     ap.add_argument("--robot", default="http://127.0.0.1:8000")
     ap.add_argument("--port", type=int, default=9101)
     ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--secret", default=os.environ.get("SROBOT_REMOTE_SECRET", ""),
+                    help="与机器人 --remote-secret 相同的 HMAC 密钥；非回环发送必填")
     ap.add_argument("--model", default=None)
     ap.add_argument("--classes", default="bottle,cup,chair,person,box,ball")
     ap.add_argument("--hz", type=float, default=8.0)
     ap.add_argument("--seconds", type=float, default=0.0, help="0 表示一直跑")
     ap.add_argument("--once", action="store_true")
     args = ap.parse_args()
+
+    if args.host not in ("127.0.0.1", "localhost", "::1") and not args.secret:
+        print("非回环 UDP 目标必须提供 --secret/SROBOT_REMOTE_SECRET", flush=True)
+        return 2
 
     if args.model:
         det = OnnxDetector(args.model, args.classes.split(","), 320, 0.35, 0.45)
@@ -74,7 +80,8 @@ def main() -> int:
             try:
                 img = grab(url)
                 targets = pipe.process(img)
-                sock.sendto(pack_targets(targets, {"from": "laptop"}), (args.host, args.port))
+                sock.sendto(pack_targets(targets, {"from": "laptop"},
+                                         secret=args.secret), (args.host, args.port))
                 n += 1
                 if n % max(1, int(args.hz)) == 0:
                     print("  %5.1fs  %d 帧  %d 目标  %.0f ms/帧"
