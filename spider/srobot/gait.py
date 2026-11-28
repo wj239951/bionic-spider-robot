@@ -35,6 +35,9 @@ class GaitConfig:
     com_shift_max: float = 0.040
     wave_gait_threshold: int = 3
     wave_duty: float = 0.85
+    # 主步态：auto=按裕度自动选（默认，四足优先）；wave=强制波状（8 腿依次抬，支撑 6–7 足）。
+    # 由 run_sim.py --gait wave 注入，不写进 gait.yaml，避免改变单元测试依赖的默认行为。
+    primary: str = "auto"
     min_margin: float = 0.010
     stop_margin: float = 0.0
     degrade_margin: float = 0.025   # 静态裕度低于此值就降级为波状（随整机尺寸缩放）
@@ -144,7 +147,8 @@ class GaitEngine:
             else:
                 worst = -1.0
         degrade = (min(avail.values(), default=0) <= self.cfg.wave_gait_threshold) \
-            or (worst < self.cfg.degrade_margin)
+            or (worst < self.cfg.degrade_margin) \
+            or (str(self.cfg.primary).lower() == "wave")
         # 若静态判据勉强通过，再做一次“跑两圈”的试算，用真实摆动过程的最小裕度判定。
         # 旧实现在同一次 _rebuild 里把 tetrapod 试探重复跑了两遍（下面又一次），
         # 这里合并成一遍，并改用配置项 probe_margin（旧代码硬编码 0.010）。
@@ -157,7 +161,9 @@ class GaitEngine:
         if self.mode == "wave" and nf > 0 and self._allow_probe:
             pm = self._probe_cycle("wave")
             worst = min(worst, pm)
-            if pm < 0.0:
+            # 与上面的四足试算用同一个动态裕度下限（旧实现把波状的判据硬编码成 0.0，
+            # 导致“重心刚好压在支撑多边形边缘”的组合被误判成可走；L1+L2 实测只有 3.3 mm）。
+            if pm < self.cfg.probe_margin:
                 self.mode = "protect"
         self.group_margin = worst
         self._apply_mode(self.mode)
@@ -344,7 +350,9 @@ class GaitEngine:
             if rt.state == "swing":
                 span_s = (phi - self.duty) / max(1e-6, 1.0 - self.duty)
                 e = span_s * span_s * (3 - 2 * span_s)      # smoothstep
-                z = cfg.lift_height * math.sin(math.pi * span_s)
+                # 余弦拱：起步/落地两端竖直速度都为 0（旧的正弦拱落地速度最大 = h·π/T，
+                # 实测抬腿 16 mm/摆动 0.20 s 时达 0.251 m/s，是舵机冲击的主要来源）
+                z = cfg.lift_height * 0.5 * (1.0 - math.cos(2.0 * math.pi * span_s))
                 rt.foot = (rt.lift_from[0] + (rt.touch_to[0] - rt.lift_from[0]) * e,
                            rt.lift_from[1] + (rt.touch_to[1] - rt.lift_from[1]) * e,
                            z)

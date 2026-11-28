@@ -24,10 +24,17 @@ from srobot.sim import SimWorld
 ROOT = os.path.dirname(os.path.abspath(__file__))
 _log = get_logger("run")
 
+# 主步态覆盖（--gait wave 时注入 GaitConfig.primary）。
+# 不写进 configs/gait.yaml：那份配置同时是单元测试的夹具，改它会让
+# “清故障后恢复四足”这类断言失效。这里做成显式运行时开关，回滚就是 --gait auto。
+GAIT_PRIMARY = None
+
 
 def load():
     rc = config.load(os.path.join(ROOT, "configs", "robot.yaml"))
     gc = config.load(os.path.join(ROOT, "configs", "gait.yaml"))
+    if GAIT_PRIMARY:
+        gc.setdefault("gait", {})["primary"] = GAIT_PRIMARY
     return legs.build_robot(rc), gait.GaitConfig.from_dict(gc)
 
 
@@ -280,6 +287,9 @@ def main() -> int:
     ap.add_argument("--gif-dual", default=None, help="录制“仿真+机器人视角”双画面 GIF（语音找物）")
     ap.add_argument("--seconds", type=float, default=13.0)
     ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--gait", choices=("auto", "wave"), default=None,
+                    help="主步态：auto=（默认）按裕度自动选，四足优先；"
+                         "wave=强制波状（8 腿依次抬，支撑 6–7 足，扭矩需求约降 43%%）")
     ap.add_argument("--remote-port", type=int, default=None,
                     help="接收笔记本检测结果的 UDP 端口（降级链第一档）")
     ap.add_argument("--remote-host", default=os.environ.get("SROBOT_REMOTE_HOST", "127.0.0.1"),
@@ -299,6 +309,9 @@ def main() -> int:
     ap.add_argument("--quiet-ip", action="store_true",
                     help="启动时不念自己的 IP（默认会念，方便没屏幕时找地址）")
     args = ap.parse_args()
+
+    global GAIT_PRIMARY
+    GAIT_PRIMARY = args.gait
 
     # 对局域网开放时必须显式提供强随机 token；否则失败关闭，不能只告警继续跑。
     if args.web and args.host not in ("127.0.0.1", "localhost", "::1"):
